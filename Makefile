@@ -437,5 +437,23 @@ repro-p4: build/libbootstrap-core.wasm $(WEB_SRCS) Makefile
 	 fi; \
 	 echo "[PASS] repro-p4: bit-identical dist/bootstrap.html (sha256=$$h1)"
 
+# ── Phase P5: Live Edge Proxy, K6 Token Density & G1-G7 Gates ──────────────
+.PHONY: check-p5 check-all
+
+check-p5:
+	$(NODE) tests/test_k6_tokens.mjs
+	$(NODE) tests/test_p5_edge_gates.mjs
+
+check-all:
+	$(MAKE) check-p1
+	$(MAKE) check-p2
+	$(MAKE) check-p3
+	$(MAKE) check-p4
+	$(MAKE) check-p5
+	$(MAKE) repro
+	$(MAKE) repro-p2
+	$(MAKE) repro-p3
+	$(MAKE) repro-p4
+
 clean:
 	rm -rf build
