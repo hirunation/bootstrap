@@ -21,12 +21,12 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const DECIDE_LADDER = Object.freeze(['models/gemini-decision-2', 'models/gemini-decision-1']);
+export const DECIDE_LADDER = Object.freeze(['models/gemini-decision-1', 'models/gemini-decision-2']);
 export const EMIT_LADDER = Object.freeze([
-  'gemini-helium',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
+  'gemini-helium',
 ]);
 export const CSP_PROFILES = Object.freeze({
   'strict-offline': "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; worker-src blob:;",
@@ -54,6 +54,37 @@ const POS_KW = ['repair', 'patch', 'fuse', 'a7', 'cfl', 'safe', 'local', 'commit
 const NEG_WORD_RE = new RegExp(`\\b(?:${NEG_KW.join('|')})\\b`, 'i');
 const POS_WORD_RE = new RegExp(`\\b(?:${POS_KW.join('|')})\\b`, 'i');
 const GEN_TRIGGER_RE = /\b(?:custom|novel|generative|freeform|free-form|synthesize\s+custom|exotic)\b/i;
+const MORPH_PRIORITY_RES = Object.freeze({
+  gas: /\b(?:gas|fus(?:e|ed|ion)|a7|enclave)\b/i,
+  latency: /\b(?:latency|ultra[-_\s]?low|ultra|star|fast|50u)\b/i,
+  airgap: /\b(?:air[-\s]?gap(?:ped)?|strict_airgap|lock|isolated)\b/i,
+  drop: /\b(?:shed|minimal|airgap_shed|chain|drop)\b/i,
+  wave: /\b(?:wave|flood|cfl|dsp|swe2d|stable)\b/i,
+  throughput: /\b(?:wide|pipe|throughput|burst|ring)\b/i,
+  balanced: /\b(?:ring|balanced|wide_pipe|least_priv)\b/i,
+});
+function extractPriorityKey(qDef, inputText) {
+  const mInstr = /\bpriority\s*=\s*([a-z0-9_-]+)/i.exec(String(qDef?.instructions ?? ''));
+  if (mInstr) return mInstr[1].toLowerCase();
+  const s = String(inputText ?? '');
+  const mJson = /"priority"\s*:\s*"([a-z0-9_-]+)"/i.exec(s);
+  if (mJson) return mJson[1].toLowerCase();
+  const mKv = /\bpriority\s*[:=]\s*([a-z0-9_-]+)/i.exec(s);
+  if (mKv) return mKv[1].toLowerCase();
+  return '';
+}
+function priorityMatchAxis(priorityKey) {
+  const p = String(priorityKey ?? '').toLowerCase();
+  if (!p) return '';
+  if (/^(?:gas|low[-_\s]?gas|energy|clu|fused)$/.test(p)) return 'gas';
+  if (/^(?:lat|latency|ultra[-_\s]?low|fast|speed|sub[-_\s]?ms)$/.test(p)) return 'latency';
+  if (/^(?:air[-\s]?gap(?:ped)?|lock|isolated|privacy|no[-_\s]?net|security)$/.test(p)) return 'airgap';
+  if (/^(?:drop|shed|load[-_\s]?shed|throttle|minimal)$/.test(p)) return 'drop';
+  if (/^(?:wave|flood|cfl|damp(?:ing|ed)?|hydro|swe2d|sim)$/.test(p)) return 'wave';
+  if (/^(?:throughput|wide|pipe|burst|bandwidth|capacity|spike)$/.test(p)) return 'throughput';
+  if (/^(?:balanced|ring|compat|least[-_\s]?priv)$/.test(p)) return 'balanced';
+  return '';
+}
 const OPTION_KEY_RES = Object.freeze({
   ultra_low: /\b(?:ultra[-_\s]?low|sub[-_\s]?ms|sub[-_\s]?milli)\b/i,
   strict_airgap: /\b(?:air[-\s]?gap(?:ped)?|no[-\s]?net|isolated)\b/i,
@@ -63,6 +94,14 @@ const OPTION_KEY_RES = Object.freeze({
   dsp: /\b(?:dsp|ema|filter|swe2d|shallow)\b/i,
   fused: /\b(?:fus(?:e|ed|ion)|a7|superop)\b/i,
   light: /\b(?:light|crc32c|lut)\b/i,
+  a7_fused: /\b(?:gas|low[-_\s]?gas|fus(?:e|ed|ion)|a7)\b/i,
+  airgap_shed: /\b(?:air[-\s]?gap(?:ped)?|drop|shed|minimal)\b/i,
+  wide_pipe: /\b(?:throughput|wide|pipe|burst|bandwidth|spike)\b/i,
+  cfl_stable_ring: /\b(?:wave|flood|cfl|damp(?:ing|ed)?|stable|dsp)\b/i,
+  sensor_star: /\b(?:lat(?:ency)?|ultra[-_\s]?low|sub[-_\s]?ms|sensor|star)\b/i,
+  airgap_field: /\b(?:air[-\s]?gap(?:ped)?|drop|shed|isolated)\b/i,
+  strict_airgap_lock: /\b(?:air[-\s]?gap(?:ped)?|drop|shed|lock|isolated)\b/i,
+  fused_enclave: /\b(?:gas|low[-_\s]?gas|fus(?:e|ed|ion)|a7|enclave)\b/i,
 });
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const optionKeyMatchesInput = (key, inputText) => {
@@ -582,19 +621,31 @@ function evalChoiceQuestion(qKey, qDef, body, candidates, inputText) {
   } else {
     entries = [['opt0', 'repair'], ['opt1', 'abort']];
   }
+  const prKey = extractPriorityKey(qDef, inputText);
+  const prAxis = priorityMatchAxis(prKey);
+  const prRe = prAxis ? MORPH_PRIORITY_RES[prAxis] : null;
+  const labelNoMetrics = (k, lbl) => `${k} ${lbl}`.replace(/\b[a-z_]+=\S+/gi, ' ');
+  const parsedCands = entries.map(([k, lbl], i) => parseInlineMetrics(lbl, k, i) || findMatchingCandidate(candidates, k, i, lbl));
+  const minOkLat = prAxis === 'latency'
+    ? Math.min(...parsedCands.filter((c) => c && c.ok !== false && c.lat !== null).map((c) => c.lat), Infinity)
+    : Infinity;
   const isShortLabel = (k, lbl) => /^opt\d+$/i.test(k) || lbl.trim().split(/\s+/).length <= 4;
   const hasAnySignal = entries.some(([k, lbl], i) => {
-    const c = parseInlineMetrics(lbl, k, i) || findMatchingCandidate(candidates, k, i, lbl);
+    const c = parsedCands[i];
     const lblKw = isShortLabel(k, lbl) && (POS_WORD_RE.test(lbl) || NEG_WORD_RE.test(lbl));
-    return (c && c.ok !== null) || optionKeyMatchesInput(k, inputText) || lblKw;
+    const prHit = Boolean(prRe && prRe.test(labelNoMetrics(k, lbl)));
+    const optHit = !prKey && optionKeyMatchesInput(k, inputText);
+    return (c && c.ok !== null) || optHit || lblKw || prHit;
   });
   const weights = {};
   let bestKey = entries[0][0], bestIdx = 0, bestScore = -Infinity;
   entries.forEach(([k, lbl], i) => {
-    const cand = parseInlineMetrics(lbl, k, i) || findMatchingCandidate(candidates, k, i, lbl);
+    const cand = parsedCands[i];
     let w = 0;
     if (cand) w += candidateScore(cand) / 250;
-    if (optionKeyMatchesInput(k, inputText)) w += 3.5;
+    if (!prKey && optionKeyMatchesInput(k, inputText)) w += 3.5;
+    if (prRe && prRe.test(labelNoMetrics(k, lbl)) && (!cand || cand.ok !== false)) w += 4.0;
+    if (prAxis === 'latency' && cand && cand.ok !== false && cand.lat !== null && cand.lat === minOkLat) w += 2.0;
     if (isShortLabel(k, lbl)) {
       const neg = NEG_WORD_RE.test(lbl), pos = POS_WORD_RE.test(lbl);
       if (pos && !neg) w += 2.3;
@@ -1009,8 +1060,9 @@ export function createEdgeServer(opts = {}) {
       if (route === 'decide') {
         const { model, value: up } = await tryLadder(DECIDE_LADDER, (m) => c.decisions.create({ model: m, input: inputText, questions }));
         const dec = normDecision(up, questions);
+        const calibration = model.includes('gemini-decision-2') ? 'full_0_1' : 'clamped_01_99';
         tokenSavings.decisionQuestionsEvaluated += dec.questionCount;
-        payload = { ok: true, provenance: 'LIVE_GEMINI', provenanceCode: PROV_CODE.LIVE_GEMINI, cached: false, model, outputTokens: 0, latencyUs: lat(), ...dec };
+        payload = { ok: true, provenance: 'LIVE_GEMINI', provenanceCode: PROV_CODE.LIVE_GEMINI, cached: false, model, calibration, outputTokens: 0, latencyUs: lat(), ...dec };
       } else {
         const maxOut = Number.isInteger(body.maxOutputTokens) ? Math.max(16, Math.min(512, body.maxOutputTokens))
           : (mode === 0 || mode === 1 ? 512 : mode === 4 ? 128 : 96);

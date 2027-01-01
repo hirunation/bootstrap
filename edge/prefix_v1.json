@@ -2,14 +2,14 @@
   "id": "bootstrap.prefix.v1",
   "version": 1,
   "decideModels": [
-    "models/gemini-decision-2",
-    "models/gemini-decision-1"
+    "models/gemini-decision-1",
+    "models/gemini-decision-2"
   ],
   "emitModels": [
-    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
-    "gemini-3.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-helium"
   ],
   "store": false,
   "schemas": {

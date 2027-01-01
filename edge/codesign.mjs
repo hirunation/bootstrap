@@ -1,5 +1,5 @@
 /*
- * bootstrap v0.2 — Radical Token Co-Design Engine & Canonical BK-IR Schemas
+ * bootstrap v0.3 — Radical Token Co-Design Engine & Canonical BK-IR Schemas
  * Zero-dependency pure ESM (runs identically in Node 20 and modern browsers).
  * Aligned with src/synth/bkc.c (bparse_j, bs_delta, bs_clu, bs_net, bs_cap, bs_ns, bs_goal, bcfl).
  */
@@ -90,6 +90,36 @@ const BSW1_NAMES = Object.freeze({
   0x80: 'SCALAR_INEQ',
 });
 
+const BSW1_NAME_TO_CODE = Object.freeze(
+  Object.entries(BSW1_NAMES).reduce((acc, [k, v]) => {
+    acc[v] = Number(k);
+    return acc;
+  }, {}),
+);
+
+const BSW1_EXPLAIN = deepFreeze({
+  0x00: ['Verified OK', 'Every capability, memory, compute, network, and physics check passed before boot.', 'Only kernels that clear every proof gate are permitted to boot or replace a live epoch.', 'No fix needed; this kernel is verified safe to boot.'],
+  0x20: ['Capability Escalation', 'A policy asks for broader authority (such as raw network access) than its parent scope allows.', 'Monotone sealing prevents untrusted code or model outputs from silently gaining privilege.', 'Drop the extra right with a shrinking delta (for example: ^ k.w0 -net:raw).'],
+  0x22: ['Capability Escrow Leak', 'A delegated right escaped its escrow boundary or outlived its revocable epoch.', 'Containing delegated rights ensures revoked tasks cannot keep hidden access to keys or links.', 'Strip the leaked right with a shrinking ^ delta so only scoped authority remains.'],
+  0x40: ['CLU Gas Limit Exceeded', 'A compute unit budgets more instruction steps than the verifier allows for termination.', 'Hard gas ceilings keep every logic unit predictable and impossible to stall forever.', 'Lower gas or fuse ops into a compact A7 unit (for example: ~ c.u0 g=64 m=256).'],
+  0x41: ['CLU Memory Limit Exceeded', 'A compute unit reaches beyond its declared scratchpad memory bound.', 'Strict memory isolation stops one module from reading or corrupting another module\'s state.', 'Shrink the working set or adjust the unit memory bound within limits (~ c.u0 m=256).'],
+  0x50: ['BNC Network Instability', 'Incoming packet rate exceeds link service rate, causing queues to grow without bound.', 'An unstable queue drops packets and breaks deterministic latency under traffic bursts.', 'Raise link service rate R above arrival rate r (for example: ~ n.e0 R=100M@200u).'],
+  0x51: ['BNC Backlog Bound Exceeded', 'Worst-case burst queuing needs more buffer memory than the declared backlog limit.', 'Unbounded backlog exhausts node buffers and triggers drops under synchronized bursts.', 'Raise service rate R, trim burst size b, or enlarge the allowed buffer cap.'],
+  0x52: ['BNC Delay Bound Exceeded', 'Proven worst-case transit latency across the topology exceeds the target deadline.', 'Missing end-to-end delay bounds breaks real-time control loops and alert delivery.', 'Tighten service latency T, raise rate R, or switch to a lower-hop star topology.'],
+  0x53: ['BNC Unshaped Cycle', 'A cyclic path lacks per-hop reshaping, letting feedback traffic amplify bursts endlessly.', 'Without reshaping on cycles, small spikes can self-amplify into network congestion.', 'Enable per-hop reshaping or break the loop with a higher-rate reshaped link.'],
+  0x54: ['BNC Missing Link Capability', 'A network edge attempts to transmit traffic without an authorizing capability token.', 'Deny-by-default egress blocks unapproved links from leaking data outside the domain.', 'Bind traffic to an explicit authorized capability or switch the policy to airgap.'],
+  0x55: ['BNC PGPS Budget Exceeded', 'Packetized scheduler latency exceeds the fair-queuing budget for its flow class.', 'Fair-queuing overruns let heavy flows starve high-priority telemetry and control.', 'Raise link service rate R or reduce competing burst sizes and MTU overhead.'],
+  0x80: ['Physics CFL Timestep Instability', 'The timestep is too large for wave speed and grid spacing, violating the CFL rule.', 'A CFL violation lets numerical energy blow up in ticks, corrupting flood forecasts.', 'Shrink rational timestep dt so 4*dt^2*g*h <= dx^2 (for example: ~ m.sw dt=1/3).'],
+});
+
+const MORPH_SCENARIOS = Object.freeze(['spike', 'flood', 'breach']);
+const PRIORITY_GOALS = Object.freeze({
+  latency: 'lowest proven delay d_ns, compact buffer buf, and low tok',
+  safety: 'strict airgap isolation, minimal capability surface, CFL stability, and no_float',
+  gas: 'lowest CLU count/gas, compact brom footprint, and fused A7 efficiency',
+  balanced: 'overall balance of delay d_ns, brom footprint, buf size, clus, and tok',
+});
+
 const SP_BIGRAMS = new Set([
   '":', '",', '},', '],', '->', '<=', '>=', '|=', '==', '!=',
   '::', ')+', ')|', '["', '"]', '{"', '"}', ',"', ' [', ' {', ' "',
@@ -129,11 +159,10 @@ function parseGoalHints(goal) {
   const rawNodes = nodeMatch ? Number.parseInt(nodeMatch[1], 10) : 0;
   const nodeCount = rawNodes >= 2 && rawNodes <= 16 ? rawNodes : 0;
 
-  let topo = null;
-  if (/\bmesh\b/.test(g)) topo = 'mesh';
-  else if (/\bstar\b/.test(g)) topo = 'star';
-  else if (/\bring\b/.test(g)) topo = 'ring';
-  else if (/\bchain\b/.test(g)) topo = 'chain';
+  const matchedTopos = ['chain', 'ring', 'star', 'mesh'].filter((t) =>
+    new RegExp(`\\b${t}\\b`).test(g),
+  );
+  const topo = matchedTopos.length === 1 ? matchedTopos[0] : null;
 
   const airgap = /\bair[-\s]?gap(?:ped)?\b/.test(g) || /\bno[-\s]?net\b/.test(g);
   const field = /\b(field(?:lab)?|swe2d|shallow[-\s]?water|cfl)\b/.test(g);
@@ -917,39 +946,236 @@ function toNonNegInt(v) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
+function toNonNegMs(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function resolveBswCode(wit) {
+  if (typeof wit === 'number' && Number.isFinite(wit)) return Math.trunc(wit) & 0xFFFF;
+  if (wit instanceof Uint8Array && wit.byteLength >= 48) {
+    return new DataView(wit.buffer, wit.byteOffset, wit.byteLength).getUint16(4, true);
+  }
+  if (typeof wit === 'string') {
+    const s = toAsciiClean(wit).trim();
+    const tok = (/^!V:([^\s]+)/.exec(s)?.[1] || s).trim();
+    const hex = /^0x([0-9a-f]+)$/i.exec(tok);
+    if (hex) return Number.parseInt(hex[1], 16) & 0xFFFF;
+    const byName = BSW1_NAME_TO_CODE[tok.toUpperCase()];
+    if (byName !== undefined) return byName;
+    if (/^\d+$/.test(tok)) return Number.parseInt(tok, 10) & 0xFFFF;
+    return -1;
+  }
+  if (isPlainObj(wit)) {
+    const num = wit.bsv ?? wit.bsv_code ?? wit.code;
+    if (typeof num === 'number' && Number.isFinite(num)) return Math.trunc(num) & 0xFFFF;
+    if (typeof num === 'string') {
+      const c = resolveBswCode(num);
+      if (c >= 0) return c;
+    }
+    if (typeof wit.dsl === 'string') {
+      const c = resolveBswCode(wit.dsl);
+      if (c >= 0) return c;
+    }
+    if (typeof wit.name === 'string') {
+      const byName = BSW1_NAME_TO_CODE[wit.name.trim().toUpperCase()];
+      if (byName !== undefined) return byName;
+    }
+  }
+  return -1;
+}
+
+/* ── 8. v0.3 Plain-English Witness, Topology Summary & Proof-First Morph ──── */
+
+export function explainBswWitness(wit) {
+  const code = resolveBswCode(wit);
+  const effective = code >= 0 ? code : 0xFF;
+  const codeHex = `0x${effective.toString(16).padStart(2, '0')}`;
+  const info = code >= 0 ? BSW1_EXPLAIN[code] : null;
+  if (info) {
+    return { codeHex, title: info[0], plainEnglish: info[1], whyItMatters: info[2], suggestedFix: info[3] };
+  }
+  const name = code >= 0 ? BSW1_NAMES[code] : '';
+  return {
+    codeHex,
+    title: name ? `Proof Violation (${name})` : `Proof Violation (${codeHex})`,
+    plainEnglish: `The verifier rejected this kernel at proof check ${name || codeHex} before any state changed.`,
+    whyItMatters: 'Failing closed ensures invalid configurations never boot or corrupt the active kernel epoch.',
+    suggestedFix: `Inspect witness code ${codeHex} and apply a minimal @D1 repair delta before retrying.`,
+  };
+}
+
+export function summarizeKernelSpec(bkir) {
+  const raw = typeof bkir === 'string' ? bkir : '';
+  let macros = [];
+  let clus = [];
+  let netSpec = '';
+  let caps = [];
+  let nsOps = [];
+  let proofs = [];
+
+  try {
+    const trimmed = toAsciiClean(raw).trim();
+    if (trimmed.startsWith('{')) {
+      const obj = JSON.parse(trimmed);
+      if (isPlainObj(obj)) {
+        if (Array.isArray(obj.m)) macros = obj.m.map((x) => String(x));
+        if (Array.isArray(obj.c)) clus = obj.c.map((x) => String(x));
+        if (typeof obj.n === 'string') netSpec = obj.n;
+        if (Array.isArray(obj.k)) caps = obj.k.map((x) => String(x));
+        if (Array.isArray(obj.s)) nsOps = obj.s.map((x) => String(x));
+        if (Array.isArray(obj.p)) proofs = obj.p.map((x) => String(x));
+      }
+    } else if (trimmed) {
+      for (const line of trimmed.split('\n')) {
+        const ln = line.trim();
+        if (ln.startsWith('M ')) macros.push(ln.slice(2).trim());
+        else if (ln.startsWith('C ')) clus.push(ln.slice(2).trim());
+        else if (ln.startsWith('N ')) netSpec = ln.slice(2).trim();
+        else if (ln.startsWith('K ')) caps.push(ln.slice(2).trim());
+        else if (ln.startsWith('S ')) nsOps.push(...ln.slice(2).split(';').map((x) => x.trim()).filter(Boolean));
+        else if (ln.startsWith('P ')) proofs.push(...ln.slice(2).split(/\s+/).filter(Boolean));
+      }
+    }
+  } catch {
+    /* Return safe summary defaults on malformed input. */
+  }
+
+  const nm = /\b(chain|ring|star|mesh)\s*\(\s*(\d+)\s*,\s*([^,\s)]+)\s*,\s*([^-)\s]+)\s*->\s*([^@)\s]+)\s*@\s*([^)\s]+)\s*\)/i.exec(netSpec);
+  const topoWord = nm ? nm[1] : (/\b(chain|ring|star|mesh)\b/i.exec(netSpec)?.[1] || 'unknown');
+  const topology = topoWord.toLowerCase();
+  const nodeCount = nm ? Math.max(0, Math.min(16, Number.parseInt(nm[2], 10) || 0)) : 0;
+  const rateLabel = nm ? `${nm[3]}->${nm[5]}@${nm[6]}` : '';
+  const delayLabel = proofs.find((x) => /^D(?:_[^<]+)?<=/i.test(x)) || (nm ? `@${nm[6]}` : '');
+  const bufLabel = proofs.find((x) => /^B<=/i.test(x)) || (nm ? `burst ${nm[4]}` : '');
+
+  const hasAirgapProof = proofs.some((x) => x.toLowerCase() === 'airgap');
+  const hasExtDeny = nsOps.some((x) => /\/net\/ext\s*:\s*-\*/i.test(x));
+  const hasNetNone = caps.some((x) => /\^net:none\b/i.test(x));
+  const hasNetOpen = caps.some((x) => /\^net:(?:tx|rx|raw)\b/i.test(x));
+  const airgap = hasAirgapProof || hasExtDeny || (hasNetNone && !hasNetOpen);
+
+  const blob = [...macros, ...clus, ...nsOps, ...proofs].join(' ');
+  const cflEnabled = /\b(?:swe2d|cfl)\b|4\*dt\^2\*g\*h<=dx\^2/i.test(blob);
+
+  return { topology, nodeCount, clus, rateLabel, delayLabel, bufLabel, airgap, cflEnabled, caps, raw };
+}
+
+const M_CLU_U0 = '/clu/p<+u0';
+const M_EXT_DENY = '/net/ext:-*';
+const M_BNC_OK = '/proof/s|=bnc_ok';
+const M_CFL_OK = '/proof/cfl|=4*dt^2*g*h<=dx^2';
+const M_SIM_H = '/sim/h->u0';
+const M_SW = 'u0=DSP:swe2d_hll g=2048 m=16K';
+const M_BOOT0 = 'boot(0)|EVAL(u0)|SEAL';
+const M_BOOT_AG = 'boot(ag)|EVAL(u0)|SEAL';
+const M_PF_AG = ['D<=2ms', 'B<=32K', 'airgap', 'no_esc', 'tot_clu', 'no_float'];
+const MORPH_SPECS = deepFreeze({
+  spike: [
+    ['wide_pipe', 'Wide Pipe Ring', 'throughput', [], ['u0=LUT:crc32c_t8 g=64 m=256'], 'ring(6,20M,8K->200M@100u)', ['w0=^net:tx+rx,^clu:u0,^mem:128K'], [M_CLU_U0, '/net/m->ring0', M_BNC_OK], ['D<=2ms', 'B<=128K', 'no_esc', 'tot_clu'], M_BOOT0],
+    ['a7_fused', 'Fused A7 Low-Gas', 'fused', [], ['u0=COMP:fuse g=20 m=256 slotE0'], 'star(4,8M,4K->100M@100u)', ['w0=^net:tx,^clu:u0,^mem:32K'], [M_CLU_U0, '/net/m->fast0', M_BNC_OK], ['D<=2ms', 'B<=64K', 'no_esc', 'tot_clu'], M_BOOT0],
+    ['airgap_shed', 'Airgap Shed Minimal', 'strict_airgap', [], ['u0=LUT:crc32c_t8 g=32 m=128'], 'chain(2,1M,2K->100M@50u)', ['ag=^net:none,^clu:u0,^mem:16K'], [M_CLU_U0, M_EXT_DENY, M_BNC_OK], ['D<=1ms', 'B<=32K', 'airgap', 'no_esc', 'tot_clu', 'no_float'], M_BOOT_AG],
+  ],
+  flood: [
+    ['cfl_stable_ring', 'CFL-Stable Flood Ring', 'dsp', ['sw=DSP:swe2d_hll dx=10 dt=1/3 g=981/100 hmax=12'], [M_SW], 'ring(6,2M,4K->100M@100u)', ['w0=^net:tx,^clu:u0,^mem:64K'], [M_SIM_H, M_CFL_OK], ['D<=2ms', 'B<=64K', 'no_esc', 'tot_clu', 'no_float'], M_BOOT0],
+    ['sensor_star', 'Low-Latency Sensor Star', 'ultra_low', ['sw=DSP:swe2d_hll dx=10 dt=1/4 g=981/100 hmax=12'], [M_SW, 'u1=LUT:crc32c_t8 g=32 m=128'], 'star(5,1M,2K->200M@50u)', ['w0=^net:tx,^clu:u0,^mem:64K'], [M_SIM_H, '/clu/p<+u1', M_CFL_OK], ['D<=1ms', 'B<=64K', 'no_esc', 'tot_clu', 'no_float'], M_BOOT0],
+    ['airgap_field', 'Airgapped Field Sim', 'strict_airgap', ['sw=DSP:swe2d_hll dx=10 dt=1/4 g=981/100 hmax=12'], [M_SW], 'chain(3,1M,2K->100M@100u)', ['ag=^net:none,^clu:u0,^mem:64K'], [M_SIM_H, M_EXT_DENY, M_CFL_OK], M_PF_AG, M_BOOT_AG],
+  ],
+  breach: [
+    ['least_priv_ring', 'Least-Privilege Ring', 'least_priv', [], ['u0=LUT:crc32c_t8 g=64 m=256'], 'ring(4,2M,2K->100M@100u)', ['w0=^net:tx,^clu:u0,^mem:32K'], [M_CLU_U0, '/net/m->n0', M_BNC_OK], ['D<=2ms', 'B<=64K', 'no_esc', 'tot_clu', 'no_float'], M_BOOT0],
+    ['strict_airgap_lock', 'Strict Airgap Lock', 'strict_airgap', [], ['u0=LUT:crc32c_t8 g=48 m=128'], 'chain(2,1M,2K->100M@100u)', ['ag=^net:none,^clu:u0,^mem:16K'], [M_CLU_U0, M_EXT_DENY, M_BNC_OK], M_PF_AG, M_BOOT_AG],
+    ['fused_enclave', 'Fused Enclave CLU', 'fused', [], ['u0=COMP:fuse g=20 m=256 slotE0'], 'star(3,2M,2K->100M@50u)', ['ag=^net:none,^clu:u0,^mem:16K'], [M_CLU_U0, M_EXT_DENY, M_BNC_OK], ['D<=1ms', 'B<=32K', 'airgap', 'no_esc', 'tot_clu', 'no_float'], M_BOOT_AG],
+  ],
+});
+
+export function buildMorphCandidates(scenario = 'spike', priority = 'balanced') {
+  const scRaw = String(scenario ?? 'spike').trim().toLowerCase();
+  const sc = MORPH_SCENARIOS.includes(scRaw) ? scRaw : 'spike';
+  const pr = String(priority ?? 'balanced').trim().toLowerCase() || 'balanced';
+  return MORPH_SPECS[sc].map(([id, label, profile, m, c, n, k, s, p, w]) => ({
+    id,
+    label,
+    profile,
+    scenario: sc,
+    priority: pr,
+    bkir: serializeColdJm({ dict: 'd1l', m, c, n, k, s, p, w }),
+  }));
+}
+
+export function buildMorphDecisionBatch(scenario, priority, provenMetrics) {
+  const proven = (Array.isArray(provenMetrics) ? provenMetrics : []).filter(
+    (m) => isPlainObj(m) && m.ok === 1 && m.bsv === 0,
+  );
+  if (proven.length === 0) {
+    throw new Error('No proven candidates (ok===1 && bsv===0) available for morph decision');
+  }
+
+  const sc = toAsciiClean(scenario ?? 'spike').trim().toLowerCase() || 'spike';
+  const pr = toAsciiClean(priority ?? 'balanced').trim().toLowerCase() || 'balanced';
+  const goalText = PRIORITY_GOALS[pr] || PRIORITY_GOALS.balanced;
+
+  const winnerCriteria = {};
+  const entries = proven.map((m, idx) => {
+    const baseId = typeof m.id === 'string' && /^[a-z0-9_-]+$/i.test(m.id) ? m.id : `cand_${idx}`;
+    const id = Object.hasOwn(winnerCriteria, baseId) ? `${baseId}_${idx}` : baseId;
+    const summary = formatMetricSummary({ ...m, id }, id);
+    const meta = [m.label, m.profile].filter((x) => typeof x === 'string' && x.trim()).join('/');
+    const line = meta ? `${summary} (${toAsciiClean(meta).trim().slice(0, 48)})` : summary;
+    winnerCriteria[id] = line;
+    return { id, line };
+  });
+
+  const rubric = [
+    `0: Weak match for priority=${pr} (${goalText}).`,
+    `1: Meets safety gate but poor fit for priority=${pr}.`,
+    `2: Acceptable proven recovery for scenario=${sc} under priority=${pr}.`,
+    `3: Strong Pareto fit optimizing ${goalText}.`,
+    `4: Best proven recovery candidate for scenario=${sc} maximizing ${goalText}.`,
+  ];
+
+  const batch = {
+    winner: {
+      type: 'choice',
+      instructions: `Select the winning proven recovery kernel for scenario=${sc} with priority=${pr} (optimize ${goalText}). Only proven ok=1 bsv=0 candidates are listed.`,
+      criteria: winnerCriteria,
+    },
+  };
+  for (let i = 0; i < entries.length; i++) {
+    batch[`score_${i}`] = {
+      type: 'score',
+      instructions: `Score proven candidate ${i} (${entries[i].line}) from 0 to 4 for scenario=${sc}, priority=${pr}.`,
+      criteria: rubric.slice(),
+    };
+  }
+  return batch;
+}
+
+const LEDGER_ZERO = Object.freeze({
+  decisionCalls: 0, decisionQuestions: 0, zeroTokenKernels: 0, emitCalls: 0,
+  inputTokens: 0, outputTokens: 0, jsonBaselineTokens: 0, tokensSaved: 0,
+  cacheHits: 0, sig0Rejects: 0, cegarRepairs: 0,
+  apiMs: 0, wasmProofMs: 0, bootMs: 0, worldsBooted: 0, unsafeBlocked: 0, unsafeExecuted: 0,
+});
+
 export function createTokenLedger() {
   const ledger = {
-    decisionCalls: 0,
-    decisionQuestions: 0,
-    zeroTokenKernels: 0,
-    emitCalls: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    jsonBaselineTokens: 0,
-    tokensSaved: 0,
-    cacheHits: 0,
-    sig0Rejects: 0,
-    cegarRepairs: 0,
-
+    ...LEDGER_ZERO,
     recordDecision(questionCount = 1, inputTokens = 0) {
       ledger.decisionCalls += 1;
       ledger.decisionQuestions += toNonNegInt(questionCount);
       ledger.inputTokens += toNonNegInt(inputTokens);
       return ledger;
     },
-
     recordEmit(inputTokens = 0, outputTokens = 0, jsonBaselineTokens = 0) {
-      const inTok = toNonNegInt(inputTokens);
       const outTok = toNonNegInt(outputTokens);
       const baseTok = toNonNegInt(jsonBaselineTokens);
       ledger.emitCalls += 1;
-      ledger.inputTokens += inTok;
+      ledger.inputTokens += toNonNegInt(inputTokens);
       ledger.outputTokens += outTok;
       ledger.jsonBaselineTokens += baseTok;
       if (baseTok > outTok) ledger.tokensSaved += (baseTok - outTok);
       return ledger;
     },
-
     recordZeroToken(jsonBaselineTokens = 0) {
       const baseTok = toNonNegInt(jsonBaselineTokens);
       ledger.zeroTokenKernels += 1;
@@ -957,30 +1183,31 @@ export function createTokenLedger() {
       ledger.tokensSaved += baseTok;
       return ledger;
     },
-
     recordReject() {
       ledger.sig0Rejects += 1;
+      ledger.unsafeBlocked += 1;
       return ledger;
     },
-
-    recordRepair() {
-      ledger.cegarRepairs += 1;
+    recordRepair() { ledger.cegarRepairs += 1; return ledger; },
+    recordCacheHit() { ledger.cacheHits += 1; return ledger; },
+    recordTiming({ apiMs = 0, wasmProofMs = 0, bootMs = 0 } = {}) {
+      ledger.apiMs += toNonNegMs(apiMs);
+      ledger.wasmProofMs += toNonNegMs(wasmProofMs);
+      ledger.bootMs += toNonNegMs(bootMs);
       return ledger;
     },
-
-    recordCacheHit() {
-      ledger.cacheHits += 1;
-      return ledger;
-    },
-
+    recordWorldBoot() { ledger.worldsBooted += 1; return ledger; },
     snapshot() {
       const totalKernels = ledger.zeroTokenKernels + ledger.emitCalls;
       const compressionRatio = ledger.outputTokens > 0
         ? Number((ledger.jsonBaselineTokens / ledger.outputTokens).toFixed(2))
         : (ledger.jsonBaselineTokens > 0 ? ledger.jsonBaselineTokens : 1);
-      const zeroTokenRatio = totalKernels > 0
-        ? Number((ledger.zeroTokenKernels / totalKernels).toFixed(4))
+      const zeroTokenRatio = totalKernels > 0 ? Number((ledger.zeroTokenKernels / totalKernels).toFixed(4)) : 0;
+      const totalMs = ledger.apiMs + ledger.wasmProofMs;
+      const tokensPerWorld = ledger.worldsBooted > 0
+        ? Number(((ledger.inputTokens + ledger.outputTokens) / ledger.worldsBooted).toFixed(2))
         : 0;
+      const proofSharePct = totalMs > 0 ? Number(((ledger.wasmProofMs / totalMs) * 100).toFixed(2)) : 0;
       return {
         decisionCalls: ledger.decisionCalls,
         decisionQuestions: ledger.decisionQuestions,
@@ -993,25 +1220,20 @@ export function createTokenLedger() {
         cacheHits: ledger.cacheHits,
         sig0Rejects: ledger.sig0Rejects,
         cegarRepairs: ledger.cegarRepairs,
+        apiMs: Number(ledger.apiMs.toFixed(3)),
+        wasmProofMs: Number(ledger.wasmProofMs.toFixed(3)),
+        bootMs: Number(ledger.bootMs.toFixed(3)),
+        worldsBooted: ledger.worldsBooted,
+        unsafeBlocked: ledger.unsafeBlocked,
+        unsafeExecuted: ledger.unsafeExecuted,
         compressionRatio,
         zeroTokenRatio,
+        tokensPerWorld,
+        proofSharePct,
+        savedVsJsonRatio: compressionRatio,
       };
     },
-
-    reset() {
-      ledger.decisionCalls = 0;
-      ledger.decisionQuestions = 0;
-      ledger.zeroTokenKernels = 0;
-      ledger.emitCalls = 0;
-      ledger.inputTokens = 0;
-      ledger.outputTokens = 0;
-      ledger.jsonBaselineTokens = 0;
-      ledger.tokensSaved = 0;
-      ledger.cacheHits = 0;
-      ledger.sig0Rejects = 0;
-      ledger.cegarRepairs = 0;
-      return ledger;
-    },
+    reset() { return Object.assign(ledger, LEDGER_ZERO); },
   };
   return ledger;
 }

@@ -448,7 +448,7 @@ check-p5:
 LIVE_SRCS := edge/template_live.html edge/pack_live.mjs edge/live_bridge.js \
              edge/codesign.mjs edge/oracle_client.mjs edge/byok_worker.js
 
-.PHONY: html-live check-v2 repro-v2
+.PHONY: html-live check-v2 repro-v2 check-v3
 
 dist/bootstrap-live.html: build/libbootstrap-core.wasm $(WEB_SRCS) $(LIVE_SRCS) Makefile
 	@mkdir -p $(dir $@)
@@ -459,6 +459,9 @@ html-live: dist/bootstrap-live.html
 
 check-v2: html html-live
 	$(NODE) tests/test_v2_codesign.mjs
+
+check-v3: html html-live
+	$(NODE) tests/test_v3_autonomic.mjs
 
 repro-v2: build/libbootstrap-core.wasm $(WEB_SRCS) $(LIVE_SRCS) Makefile
 	@mkdir -p dist
@@ -482,6 +485,7 @@ check-all:
 	$(MAKE) check-p4
 	$(MAKE) check-p5
 	$(MAKE) check-v2
+	$(MAKE) check-v3
 	$(MAKE) repro
 	$(MAKE) repro-p2
 	$(MAKE) repro-p3

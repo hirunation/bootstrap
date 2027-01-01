@@ -2,12 +2,12 @@
 (() => {
   "use strict";
   const BASE = "https://generativelanguage.googleapis.com/v1beta";
-  const DECIDE_LADDER = ["models/gemini-decision-2", "models/gemini-decision-1"];
+  const DECIDE_LADDER = ["models/gemini-decision-1", "models/gemini-decision-2"];
   const EMIT_LADDER = [
-    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-helium",
   ];
   const ALLOW_DECIDE = new Set(DECIDE_LADDER);
   const ALLOW_EMIT = new Set(EMIT_LADDER);

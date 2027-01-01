@@ -48,6 +48,7 @@
   var lastCons = "";
   var lastFieldSummary = "ready";
   var lastBootInfo = null;
+  var natLbl = "";
   var cmdInterceptor = null;
   var textDec = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: false }) : null;
 
@@ -251,7 +252,7 @@
     var topL = el("div", "oe-top-l");
     var brand = el("span", "oe-brand");
     brand.appendChild(el("b", "", "bootstrap"));
-    brand.appendChild(el("span", "", " v0.1"));
+    ui.ver = el("span", "", " v0.1"); brand.appendChild(ui.ver);
     topL.appendChild(brand);
     topL.appendChild(el("span", "oe-sep", "|"));
     ui.topAddr = el("span", "oe-addr", "oe[fd00:b007::1]");
@@ -306,6 +307,8 @@
     pbar.setAttribute("autocomplete", "off");
     ui.ps1 = el("span", "oe-ps1", PROMPT_FALLBACK);
     ui.cmd = el("input", "oe-cmd");
+    ui.cmd.id = "oe-cmd-input";
+    ui.cmd.name = "oe_cmd";
     ui.cmd.type = "text";
     ui.cmd.autocomplete = "off";
     ui.cmd.spellcheck = false;
@@ -565,12 +568,18 @@
     }
   }
 
+  function updateMeta() { ui.termMeta.textContent = "BCL-1 · cmds=" + state.cmdCount + " · net=0"; }
+  function setNat64Label(t) {
+    natLbl = t ? String(t) : "";
+    ui.vNat64.textContent = ((!state.nat64V4 || state.nat64V4 === "0.0.0.0") && natLbl) ? natLbl : (state.nat64V4 || "--");
+  }
+
   function syncReport() {
     ui.vRoot.textContent = state.rootId ? state.rootId.slice(0, 20) + ".." : "--";
     ui.vRoot.title = state.rootId;
     ui.vCga.textContent = state.cgaV6 || "--";
     ui.vCga.title = state.cgaV6;
-    ui.vNat64.textContent = state.nat64V4 || "--";
+    setNat64Label(natLbl);
     ui.topAddr.textContent = "oe[" + (state.cgaV6 || "fd00:b007::1") + "]";
     ui.ps1.textContent = promptText();
 
@@ -627,6 +636,7 @@
         state.cgaV6 = String(cv);
       }
       if (res.nat64V4) state.nat64V4 = String(res.nat64V4);
+      if (res.airgap != null) natLbl = res.airgap ? "0.0.0.0 (airgap)" : "";
       if (Array.isArray(res.pcr) && res.pcr.length) {
         state.pcr = res.pcr.slice(0, 7).map(String);
       } else if (res.pcr0 && (!gotLive || !state.pcr[0] || String(res.pcr0).length >= state.pcr[0].length)) {
@@ -657,7 +667,7 @@
       try { bln = oe.readLineage(); } catch (_e) {}
     }
     renderLineage(bln || readPathBytes("/proof/lineage"));
-    ui.termMeta.textContent = "BCL-1 · cmds=" + state.cmdCount + " · net=0";
+    updateMeta();
   }
 
   /* ── Downloads & Quine Export ────────────────────────────────────────────── */
@@ -960,6 +970,9 @@
       getOE: function () { return oe; },
       getBootInfo: function () { return lastBootInfo; },
       refreshLiveState: refreshLiveState,
+      bumpCmdCount: function () { state.cmdCount++; updateMeta(); },
+      setVersion: function (v) { ui.ver.textContent = " " + (v || "v0.1"); },
+      setNat64Label: setNat64Label,
       appendLine: appendLine,
       setProvenance: setProvenance,
       registerInterceptor: function (fn) {

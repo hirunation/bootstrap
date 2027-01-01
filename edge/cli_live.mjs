@@ -9,6 +9,7 @@
  *   node edge/cli_live.mjs cegar "<goal>" [--fault bnc|cap|cfl|clu] [--json]
  *   node edge/cli_live.mjs tournament "<goal>" [--json]
  *   node edge/cli_live.mjs calibrate [--json]
+ *   node edge/cli_live.mjs morph <spike|flood|breach> [priority] [--json]
  *
  * Options:
  *   --edge <url>          Connect to a running edge proxy URL (http:// or https://)
@@ -29,10 +30,12 @@ import {
   estimateJsonBaselineTokens,
   getExpectedRepairDelta,
   projectZeroTokenBkir,
+  summarizeKernelSpec,
 } from './codesign.mjs';
 import {
   createOracleClient,
   createSynthRpcHandler,
+  runAutonomicMorph,
   runLiveCegarDemo,
   runSpeculativeTournament,
   runTwoStrokeSynth,
@@ -49,9 +52,15 @@ const PREFIX_PATH = path.join(__dirname, 'prefix_v1.json');
 const require = createRequire(import.meta.url);
 const hal = require('../web/hal_browser.js');
 
-const VALID_SUBCOMMANDS = new Set(['synth', 'cegar', 'tournament', 'calibrate']);
+const VALID_SUBCOMMANDS = new Set(['synth', 'cegar', 'tournament', 'calibrate', 'morph']);
 const VALID_MODES = new Set(['edge', 'offline']);
 const VALID_FAULTS = new Set(['bnc', 'cap', 'cfl', 'clu']);
+const VALID_MORPH_SCENARIOS = new Set(['spike', 'flood', 'breach']);
+const DEFAULT_MORPH_PRIORITIES = Object.freeze({
+  spike: 'zero alert drops',
+  flood: 'stable physics wave',
+  breach: 'least privilege lock',
+});
 const FORBIDDEN_QUERY_KEYS = new Set(['key', 'api_key', 'apikey', 'token', 'secret']);
 
 const MATRIX_TOPOLOGIES = ['chain', 'ring', 'star', 'mesh'];
@@ -68,13 +77,14 @@ const EXPECTED_PROBE_BSV = Object.freeze({
 
 function usageText() {
   return [
-    'bootstrap v0.2 live CLI bridge',
+    'bootstrap v0.3 live CLI bridge',
     '',
     'Usage:',
     '  node edge/cli_live.mjs synth "<goal>" [--gen] [--edge <url> | --mode edge|offline] [--json]',
     '  node edge/cli_live.mjs cegar "<goal>" [--fault bnc|cap|cfl|clu] [--edge <url> | --mode edge|offline] [--json]',
     '  node edge/cli_live.mjs tournament "<goal>" [--edge <url> | --mode edge|offline] [--json]',
     '  node edge/cli_live.mjs calibrate [--edge <url> | --mode edge|offline] [--json]',
+    '  node edge/cli_live.mjs morph <spike|flood|breach> [priority] [--edge <url> | --mode edge|offline] [--json]',
     '',
     'Notes:',
     '  Default mode launches an in-process loopback edge server on 127.0.0.1:0',
@@ -111,6 +121,8 @@ function parseArgs(argv) {
   const opts = {
     command: null,
     goal: '',
+    scenario: '',
+    priority: '',
     edgeUrl: null,
     mode: null,
     forceGenerative: false,
@@ -176,20 +188,30 @@ function parseArgs(argv) {
   }
 
   if (positionals.length === 0) {
-    throw new CliUsageError('missing subcommand (expected synth|cegar|tournament|calibrate)');
+    throw new CliUsageError('missing subcommand (expected synth|cegar|tournament|calibrate|morph)');
   }
   const cmd = positionals[0].trim().toLowerCase();
   if (!VALID_SUBCOMMANDS.has(cmd)) {
-    throw new CliUsageError(`unknown subcommand: ${cmd} (expected synth|cegar|tournament|calibrate)`);
+    throw new CliUsageError(`unknown subcommand: ${cmd} (expected synth|cegar|tournament|calibrate|morph)`);
   }
   opts.command = cmd;
-  opts.goal = positionals.slice(1).join(' ').trim();
 
   if (opts.mode === 'offline' && opts.edgeUrl) {
     throw new CliUsageError('cannot combine --mode offline with --edge <url>');
   }
-  if (cmd !== 'calibrate' && !opts.goal) {
-    throw new CliUsageError(`subcommand "${cmd}" requires a non-empty "<goal>" argument`);
+  if (cmd === 'morph') {
+    const scenario = (positionals[1] || '').trim().toLowerCase();
+    if (!VALID_MORPH_SCENARIOS.has(scenario)) {
+      throw new CliUsageError(`invalid morph scenario: ${scenario || '(missing)'} (expected spike|flood|breach)`);
+    }
+    opts.scenario = scenario;
+    const rawPriority = positionals.slice(2).join(' ').trim();
+    opts.priority = rawPriority || DEFAULT_MORPH_PRIORITIES[scenario];
+  } else {
+    opts.goal = positionals.slice(1).join(' ').trim();
+    if (cmd !== 'calibrate' && !opts.goal) {
+      throw new CliUsageError(`subcommand "${cmd}" requires a non-empty "<goal>" argument`);
+    }
   }
   return opts;
 }
@@ -649,6 +671,75 @@ async function cmdCalibrate(ctx) {
   };
 }
 
+async function cmdMorph(ctx, opts) {
+  const { oe, client, endpointLabel } = ctx;
+  const ledger = createTokenLedger();
+  const res = await runAutonomicMorph(oe, client, opts.scenario, opts.priority, { ledger });
+  const snap = ledger.snapshot();
+  const boot = res.bootResult || {};
+  const specSummary = res.specSummary || (res.winner?.bkir ? summarizeKernelSpec(res.winner.bkir) : null);
+  const unsafeBlocked = Number(snap.unsafeBlocked ?? (res.rejectWitness && res.rejectWitness.ok === 0 ? 1 : 0));
+  const unsafeExecuted = Number(res.unsafeExecuted ?? 0);
+  const winner = res.winner
+    ? {
+        id: res.winner.id,
+        label: res.winner.label,
+        profile: res.winner.profile,
+        ...(res.winner.bkir ? { bkir: res.winner.bkir } : {}),
+      }
+    : null;
+  const provenMetrics = (res.provenMetrics || []).map((m) => ({
+    id: m.id,
+    label: m.label,
+    profile: m.profile,
+    ok: m.ok,
+    bsv: m.bsv,
+    brom: m.brom,
+    tok: m.tok,
+    d_ns: m.d_ns,
+    buf: m.buf,
+    clus: m.clus,
+    cfl: m.cfl,
+  }));
+  const bootResult = {
+    ok: Number(boot.ok ?? 0),
+    rc: Number(boot.rc ?? -1),
+    bsv: Number(boot.bsv ?? 0),
+    brom: Number(boot.brom ?? 0),
+    tok: Number(boot.tok ?? 0),
+    root: boot.root ?? null,
+    cga: boot.cga ?? null,
+    epoch: boot.epoch ?? null,
+    lineage: boot.lineage ?? null,
+  };
+
+  return {
+    ok: Boolean(res.ok),
+    command: 'morph',
+    scenario: res.scenario,
+    priority: res.priority,
+    mode: client.getMode(),
+    endpoint: endpointLabel,
+    provenance: res.provenance,
+    winner,
+    provenMetrics,
+    explanation: res.explanation || null,
+    specSummary,
+    rejectWitness: res.rejectWitness || null,
+    repairPatch: res.repairPatch || null,
+    unsafeBlocked,
+    unsafeExecuted,
+    outputTokens: Number(res.outputTokens ?? snap.outputTokens ?? 0),
+    timings: res.timings || {
+      apiMs: snap.apiMs,
+      wasmProofMs: snap.wasmProofMs,
+      bootMs: snap.bootMs,
+    },
+    bootResult,
+    ledger: snap,
+  };
+}
+
 function formatHuman(res) {
   if (res.command === 'synth') {
     const lines = [
@@ -711,6 +802,47 @@ function formatHuman(res) {
     return lines.join('\n');
   }
 
+  if (res.command === 'morph') {
+    const b = res.bootResult || {};
+    const t = res.timings || {};
+    const s = res.specSummary || null;
+    const ex = res.explanation || null;
+    const winLabel = res.winner ? `${res.winner.id} (${res.winner.label || res.winner.profile})` : 'none';
+    const lines = [
+      `[morph] ok=${res.ok} scenario=${res.scenario} priority="${res.priority}" provenance=${res.provenance} mode=${res.mode}(${res.endpoint})`,
+      `  winner:  ${winLabel}`,
+    ];
+    if (res.rejectWitness || ex) {
+      const codeHex = ex?.codeHex || hexBsv(res.rejectWitness?.bsv);
+      const title = ex?.title ? ` ${ex.title}` : '';
+      lines.push(`  reject:  ${codeHex}${title}`);
+      if (ex?.plainEnglish) lines.push(`           ${ex.plainEnglish}`);
+      if (ex?.whyItMatters) lines.push(`           why: ${ex.whyItMatters}`);
+      if (ex?.suggestedFix) lines.push(`           fix: ${ex.suggestedFix}`);
+    }
+    lines.push(
+      `  safety:  unsafeBlocked=${res.unsafeBlocked} unsafeExecuted=${res.unsafeExecuted} outputTokens=${res.outputTokens}`,
+      `  timings: apiMs=${Number(t.apiMs ?? 0).toFixed(3)} wasmProofMs=${Number(t.wasmProofMs ?? 0).toFixed(3)} bootMs=${Number(t.bootMs ?? 0).toFixed(3)}`
+    );
+    if (s) {
+      lines.push(
+        `  topo:    ${s.topology}(${s.nodeCount}) rate=${s.rateLabel || 'n/a'} delay=${s.delayLabel || 'n/a'} buf=${s.bufLabel || 'n/a'} airgap=${s.airgap} cfl=${s.cflEnabled}`
+      );
+    }
+    if (Array.isArray(res.provenMetrics) && res.provenMetrics.length > 0) {
+      lines.push('  ballot:');
+      for (const m of res.provenMetrics) {
+        lines.push(
+          `    ${m.id.padEnd(18)} profile=${String(m.profile).padEnd(13)} ok=${m.ok} bsv=${m.bsv} brom=${m.brom}B tok=${m.tok}`
+        );
+      }
+    }
+    lines.push(
+      `  boot:    rc=${b.rc} bsv=${b.bsv} root=${b.root} lineage=${b.lineage}`
+    );
+    return lines.join('\n');
+  }
+
   return JSON.stringify(res, null, 2);
 }
 
@@ -734,6 +866,7 @@ async function main() {
       if (opts.command === 'synth') return cmdSynth(ctx, opts);
       if (opts.command === 'cegar') return cmdCegar(ctx, opts);
       if (opts.command === 'tournament') return cmdTournament(ctx, opts);
+      if (opts.command === 'morph') return cmdMorph(ctx, opts);
       return cmdCalibrate(ctx);
     });
   } catch (err) {

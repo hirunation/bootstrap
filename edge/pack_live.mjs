@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * bootstrap v0.2 — Deterministic Live Co-Design Single-HTML Bundler (edge/pack_live.mjs)
+ * bootstrap v0.3 — Deterministic Live Co-Design Single-HTML Bundler (edge/pack_live.mjs)
  * Pure Node 20 stdlib · zero npm dependencies · zero timestamps · zero CDNs
  * Hard cap: dist/bootstrap-live.html <= 262,144 B (256 KiB)
  */
@@ -115,14 +115,10 @@ function guardClosingTag(content, tagName, label) {
   }
 }
 
-/* Strip JS line/block comments and redundant indentation without mutating strings, templates, or regexes. */
+/* Strip JS comments, indentation, blank lines, and token-safe horizontal spaces without mutating strings, templates, or regexes. */
 function compactJs(source) {
   const src = source.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  let out = "";
-  let i = 0;
   const n = src.length;
-  let quote = null;
-  let canRegex = true;
   const REGEX_KW = new Set([
     "return", "throw", "case", "delete", "void", "typeof",
     "instanceof", "in", "of", "new", "else", "do", "yield", "await",
@@ -131,27 +127,66 @@ function compactJs(source) {
     "(", "[", "{", ",", ";", ":", "!", "&", "|", "?",
     "=", "+", "-", "*", "%", "^", "~", "<", ">",
   ]);
+  const isWordChar = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+  const needSpace = (prev, next) => {
+    if (!prev || !next || prev.kind === "nl" || next.kind === "nl") return false;
+    const pc = prev.text[prev.text.length - 1];
+    const nc = next.text[0];
+    if (isWordChar(pc) && isWordChar(nc)) return true;
+    if ((pc === "+" && nc === "+") || (pc === "-" && nc === "-")) return true;
+    if (pc === "/" && (nc === "/" || nc === "*")) return true;
+    if (pc === "*" && nc === "/") return true;
+    if (prev.kind === "num" && nc === ".") return true;
+    if (pc === "<" && next.text.startsWith("!--")) return true;
+    if (prev.text === "-" && next.text === "->") return true;
+    return false;
+  };
+
+  let out = "";
+  let prev = null;
+  let pendingNl = false;
+  let i = 0;
+  let canRegex = true;
+
+  const emitTok = (tok) => {
+    if (tok.kind === "nl") {
+      if (prev !== null) pendingNl = true;
+      return;
+    }
+    if (pendingNl) {
+      out += "\n";
+      pendingNl = false;
+      prev = { kind: "nl", text: "\n" };
+    } else if (needSpace(prev, tok)) {
+      out += " ";
+    }
+    out += tok.text;
+    prev = tok;
+  };
 
   while (i < n) {
     const ch = src[i];
-    if (quote !== null) {
-      out += ch;
-      if (ch === "\\" && i + 1 < n) {
-        out += src[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        canRegex = false;
-      }
+    if (ch === "\n") {
+      emitTok({ kind: "nl", text: "\n" });
+      i += 1;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") {
       i += 1;
       continue;
     }
     if (ch === "'" || ch === '"' || ch === "`") {
-      quote = ch;
-      out += ch;
-      i += 1;
+      const q = ch;
+      let j = i + 1;
+      while (j < n) {
+        const c = src[j];
+        if (c === "\\" && j + 1 < n) { j += 2; continue; }
+        j += 1;
+        if (c === q) break;
+      }
+      emitTok({ kind: "str", text: src.slice(i, j) });
+      canRegex = false;
+      i = j;
       continue;
     }
     if (ch === "/" && i + 1 < n && src[i + 1] === "/") {
@@ -159,64 +194,98 @@ function compactJs(source) {
       continue;
     }
     if (ch === "/" && i + 1 < n && src[i + 1] === "*") {
+      let hasNl = false;
       i += 2;
       while (i + 1 < n && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") out += "\n";
+        if (src[i] === "\n") hasNl = true;
         i += 1;
       }
       i += 2;
+      if (hasNl) emitTok({ kind: "nl", text: "\n" });
       continue;
     }
     if (ch === "/" && canRegex) {
+      let j = i + 1;
       let inClass = false;
-      out += ch;
-      i += 1;
-      while (i < n) {
-        const rc = src[i];
-        out += rc;
-        if (rc === "\\" && i + 1 < n) {
-          i += 1;
-          out += src[i];
-          i += 1;
-          continue;
-        }
+      while (j < n) {
+        const rc = src[j];
+        if (rc === "\\" && j + 1 < n) { j += 2; continue; }
         if (rc === "[") inClass = true;
         else if (rc === "]") inClass = false;
-        else if (rc === "/" && !inClass) {
-          i += 1;
-          break;
-        }
-        i += 1;
+        else if (rc === "/" && !inClass) { j += 1; break; }
+        j += 1;
       }
-      while (i < n && /[a-z]/i.test(src[i])) {
-        out += src[i];
-        i += 1;
-      }
+      while (j < n && /[a-z]/i.test(src[j])) j += 1;
+      emitTok({ kind: "re", text: src.slice(i, j) });
       canRegex = false;
+      i = j;
       continue;
     }
     if (/[A-Za-z_$]/.test(ch)) {
       let j = i + 1;
       while (j < n && /[A-Za-z0-9_$]/.test(src[j])) j += 1;
       const word = src.slice(i, j);
-      out += word;
+      emitTok({ kind: "word", text: word });
       canRegex = REGEX_KW.has(word);
       i = j;
       continue;
     }
     if (/[0-9]/.test(ch)) {
-      out += ch;
+      let j = i + 1;
+      while (j < n && /[0-9a-fA-FxXoObBn._]/.test(src[j])) j += 1;
+      emitTok({ kind: "num", text: src.slice(i, j) });
       canRegex = false;
+      i = j;
+      continue;
+    }
+    if ((ch === "+" || ch === "-") && src[i + 1] === ch) {
+      emitTok({ kind: "punct", text: ch + ch });
+      canRegex = false;
+      i += 2;
+      continue;
+    }
+    emitTok({ kind: "punct", text: ch });
+    canRegex = REGEX_PREV.has(ch);
+    i += 1;
+  }
+
+  return out;
+}
+
+/* Strip CSS block comments and blank/indented lines without mutating quoted strings or selectors. */
+function compactCss(source) {
+  const src = source.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let out = "";
+  let i = 0;
+  let quote = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote !== null) {
+      out += ch;
+      if (ch === "\\" && i + 1 < src.length) {
+        out += src[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
       i += 1;
       continue;
     }
-    if (!/\s/.test(ch)) {
-      canRegex = REGEX_PREV.has(ch);
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && i + 1 < src.length && src[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < src.length && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
     }
     out += ch;
     i += 1;
   }
-
   return out
     .split("\n")
     .map((ln) => ln.trim())
@@ -498,9 +567,9 @@ function main() {
 
   const templateRaw = readRequired(opts.template, "live template HTML", false)
     .replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const halJs = normalizeText(readRequired(opts.hal, "HAL JS", false));
-  const termJs = normalizeText(readRequired(opts.term, "terminal JS", false));
-  const css = normalizeText(readRequired(opts.css, "stylesheet CSS", false));
+  const halJs = compactJs(readRequired(opts.hal, "HAL JS", false));
+  const termJs = compactJs(readRequired(opts.term, "terminal JS", false));
+  const css = compactCss(readRequired(opts.css, "stylesheet CSS", false));
   const codesignSrc = readRequired(opts.codesign, "codesign.mjs", false);
   const oracleSrc = readRequired(opts.oracle, "oracle_client.mjs", false);
   const byokSrc = compactJs(readRequired(opts.byok, "byok_worker.js", false));
@@ -528,7 +597,7 @@ function main() {
   const byokB64 = byokDeflate.toString("base64");
 
   const meta = {
-    version: "0.2.0",
+    version: "0.3.0",
     mode: "live-codesign",
     wasmRawBytes: wasmBuf.length,
     wasmDeflateBytes: wasmDeflate.length,

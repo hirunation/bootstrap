@@ -5,11 +5,15 @@ import {
   buildAdversarialProbeBkir,
   buildCegarRepairPrompt,
   buildGenesisDecisionBatch,
+  buildMorphCandidates,
+  buildMorphDecisionBatch,
   buildTournamentCandidates,
   buildTournamentDecisionBatch,
   estimateJsonBaselineTokens,
+  explainBswWitness,
   projectZeroTokenBkir,
   sanitizeBkirOutput,
+  summarizeKernelSpec,
 } from "./codesign.mjs";
 
 const B3_CHUNK_START = 1;
@@ -43,12 +47,12 @@ const B_ENOSYS = -38;
 const B_EMSGSIZE = -90;
 const B_EREPLAY = -204;
 
-const DEFAULT_DECIDE_LADDER = ["gemini-decision-2", "gemini-decision-1"];
+const DEFAULT_DECIDE_LADDER = ["gemini-decision-1", "gemini-decision-2"];
 const DEFAULT_EMIT_LADDER = [
-  "gemini-helium",
   "gemini-4-hydrogen",
   "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
+  "gemini-helium",
 ];
 const VALID_MODES = new Set(["offline", "edge", "byok"]);
 const VALID_THINKING = new Set(["minimal", "low", "medium", "high"]);
@@ -410,6 +414,33 @@ function offlineEmitResult(reason, emitMode = 0) {
     bkir: "",
     reason,
   };
+}
+
+function nowMs() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function roundMs(ms) {
+  return Math.round(Math.max(0, ms) * 100) / 100;
+}
+
+function makeTimings(apiMs, wasmProofMs, bootMs) {
+  const a = roundMs(apiMs);
+  const w = roundMs(wasmProofMs);
+  const b = roundMs(bootMs);
+  return { apiMs: a, wasmProofMs: w, bootMs: b, totalMs: roundMs(a + w + b) };
+}
+
+function recordLedgerWorldBoot(ledger) {
+  if (ledger && typeof ledger.recordWorldBoot === "function") ledger.recordWorldBoot();
+}
+
+function recordLedgerTiming(ledger, timings) {
+  if (ledger && typeof ledger.recordTiming === "function" && timings) {
+    ledger.recordTiming(timings);
+  }
 }
 
 function recordLedgerDecision(ledger, questionCount, inputText, cached) {
@@ -1007,10 +1038,15 @@ export async function runTwoStrokeSynth(
   const emitStep = (stage, detail, data = null) => {
     if (typeof onStep === "function") onStep({ stage, detail, data });
   };
+  let apiMs = 0;
+  let wasmProofMs = 0;
+  let bootMs = 0;
 
   // Stroke 1: batched multi-question classification (0 output tokens)
   const qBatch = buildGenesisDecisionBatch(goalText);
+  let t0 = nowMs();
   const decisions = await client.decideBatch(goalText, qBatch);
+  apiMs += nowMs() - t0;
   const answers = isObj(decisions.answers) ? decisions.answers : null;
   recordLedgerDecision(
     ledger,
@@ -1035,21 +1071,31 @@ export async function runTwoStrokeSynth(
       ledger.recordZeroToken(estimateJsonBaselineTokens(bkir, 0));
     }
     emitStep("project", "Algebraic 0-token BK-IR projection", { bkir });
+    t0 = nowMs();
     wasmResult = writeOracleCmd(oe, `C:${bkir}`);
+    const dt = nowMs() - t0;
+    if (wasmResult && wasmResult.ok === 1) bootMs += dt;
+    else wasmProofMs += dt;
     emitStep("compile", `WASM C: ok=${wasmResult.ok}`, wasmResult);
   } else {
     pathName = "generative";
+    t0 = nowMs();
     const em = await client.emitBkir(goalText, {
       mode: 0,
       thinkingLevel: "low",
       maxOutputTokens: 512,
       responseFormat: BKIR_JM_SCHEMA,
     });
+    apiMs += nowMs() - t0;
     provenance = normalizeProvenance(em.provenance);
     bkir = em.bkir;
     recordLedgerEmit(ledger, goalText, bkir, 0, em.cached);
     emitStep("emit", `Stroke 2 generated BK-IR/J+M (${em.estTokens} tok)`, em);
+    t0 = nowMs();
     wasmResult = writeOracleCmd(oe, `C:${bkir}`);
+    const dt = nowMs() - t0;
+    if (wasmResult && wasmResult.ok === 1) bootMs += dt;
+    else wasmProofMs += dt;
     emitStep("compile", `WASM C: ok=${wasmResult.ok}`, wasmResult);
   }
 
@@ -1063,6 +1109,7 @@ export async function runTwoStrokeSynth(
     const prompt = buildCegarRepairPrompt(witness, baseHex, goalText);
     emitStep("cegar_prompt", `Round ${repairRounds}: feeding BSW1 witness`, { witness, baseHex, prompt });
 
+    t0 = nowMs();
     const rep = await client.emitBkir(prompt, {
       mode: rMode,
       thinkingLevel: "minimal",
@@ -1071,6 +1118,7 @@ export async function runTwoStrokeSynth(
       ctx: { ctxHash: baseHex },
       ...(rMode === 4 ? { responseFormat: BKIR_DJ_SCHEMA } : {}),
     });
+    apiMs += nowMs() - t0;
     provenance = normalizeProvenance(rep.provenance);
     const patch = rep.bkir;
     if (!patch) {
@@ -1078,24 +1126,34 @@ export async function runTwoStrokeSynth(
       break;
     }
     recordLedgerEmit(ledger, prompt, patch, rMode, rep.cached);
+    t0 = nowMs();
     wasmResult = writeOracleCmd(oe, `D:${patch}`);
+    const dt = nowMs() - t0;
     emitStep("cegar_apply", `Round ${repairRounds}: WASM D: ok=${wasmResult.ok}`, { patch, wasmResult });
     if (wasmResult.ok === 1) {
+      bootMs += dt;
       pathName = "cegar_repaired";
       if (ledger && typeof ledger.recordRepair === "function") ledger.recordRepair();
       break;
     }
+    wasmProofMs += dt;
     baseHex = extractDigestHex(wasmResult, patch);
   }
 
+  const ok = Boolean(wasmResult && wasmResult.ok === 1);
+  if (ok) recordLedgerWorldBoot(ledger);
+  const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+  recordLedgerTiming(ledger, timings);
+
   return {
-    ok: Boolean(wasmResult && wasmResult.ok === 1),
+    ok,
     path: pathName,
     provenance,
     bkir,
     wasmResult,
     decisions,
     repairRounds,
+    timings,
     ledger,
   };
 }
@@ -1113,11 +1171,16 @@ export async function runLiveCegarDemo(
 
   const bootBefore = readBootCount(oe);
   const lineageBefore = readLineageCount(oe);
+  let apiMs = 0;
+  let wasmProofMs = 0;
+  let bootMs = 0;
 
   const unsafeBkir = buildAdversarialProbeBkir(goalText, faultKind);
   emitStep("probe", `Built adversarial probe (${faultKind})`, { unsafeBkir });
 
+  let t0 = nowMs();
   const rejectWitness = writeOracleCmd(oe, `C:${unsafeBkir}`);
+  wasmProofMs += nowMs() - t0;
   const bootAfterReject = readBootCount(oe);
   const rejected = rejectWitness && rejectWitness.ok === 0;
   const bootOnFail = rejectWitness?.boot_on_fail !== undefined
@@ -1139,6 +1202,7 @@ export async function runLiveCegarDemo(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const prompt = buildCegarRepairPrompt(witness, baseHex, goalText);
+    t0 = nowMs();
     const rep = await client.emitBkir(prompt, {
       mode: 2,
       thinkingLevel: "minimal",
@@ -1146,6 +1210,7 @@ export async function runLiveCegarDemo(
       witness,
       ctx: { ctxHash: baseHex },
     });
+    apiMs += nowMs() - t0;
     provenance = normalizeProvenance(rep.provenance);
     repairPatch = rep.bkir;
     if (!repairPatch) {
@@ -1153,14 +1218,18 @@ export async function runLiveCegarDemo(
       break;
     }
     recordLedgerEmit(ledger, prompt, repairPatch, 2, rep.cached);
+    t0 = nowMs();
     finalResult = writeOracleCmd(oe, `D:${repairPatch}`);
+    const dt = nowMs() - t0;
     emitStep("repair_apply", `Attempt ${attempt}: WASM D: ok=${finalResult.ok}`, {
       repairPatch,
       finalResult,
     });
     if (finalResult && finalResult.ok === 1 && Number(finalResult.bsv ?? 0) === 0) {
+      bootMs += dt;
       break;
     }
+    wasmProofMs += dt;
   }
 
   const lineageAfter = readLineageCount(oe);
@@ -1175,7 +1244,12 @@ export async function runLiveCegarDemo(
     finalResult.ok === 1 &&
     Number(finalResult.bsv ?? 0) === 0
   );
-  if (passed && ledger && typeof ledger.recordRepair === "function") ledger.recordRepair();
+  if (passed) {
+    if (ledger && typeof ledger.recordRepair === "function") ledger.recordRepair();
+    recordLedgerWorldBoot(ledger);
+  }
+  const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+  recordLedgerTiming(ledger, timings);
 
   return {
     ok: passed,
@@ -1189,6 +1263,7 @@ export async function runLiveCegarDemo(
     lineageBefore,
     lineageAfter,
     lineageIncremented,
+    timings,
     ledger,
   };
 }
@@ -1226,10 +1301,15 @@ export async function runSpeculativeTournament(
   const emitStep = (stage, detail, data = null) => {
     if (typeof onStep === "function") onStep({ stage, detail, data });
   };
+  let apiMs = 0;
+  let wasmProofMs = 0;
+  let bootMs = 0;
 
   // Stroke 1: classify goal in 0 output tokens
   const genesisQs = buildGenesisDecisionBatch(goalText);
+  let t0 = nowMs();
   const genesisDec = await client.decideBatch(goalText, genesisQs);
+  apiMs += nowMs() - t0;
   const answers = isObj(genesisDec.answers) ? genesisDec.answers : null;
   recordLedgerDecision(
     ledger,
@@ -1243,7 +1323,9 @@ export async function runSpeculativeTournament(
   const candidates = buildTournamentCandidates(goalText, answers);
   const provenMetrics = [];
   for (const cand of candidates) {
+    t0 = nowMs();
     const proof = writeOracleCmd(oe, `P:${cand.bkir}`);
+    wasmProofMs += nowMs() - t0;
     const row = {
       id: cand.id,
       label: cand.label,
@@ -1268,7 +1350,9 @@ export async function runSpeculativeTournament(
     candidates: provenMetrics.map(({ proof: _proof, ...m }) => m),
   });
   const tournQs = buildTournamentDecisionBatch(goalText, provenMetrics);
+  t0 = nowMs();
   const tournDec = await client.decideBatch(summaryInput, tournQs);
+  apiMs += nowMs() - t0;
   const tournamentAnswers = isObj(tournDec.answers) ? tournDec.answers : null;
   recordLedgerDecision(
     ledger,
@@ -1279,13 +1363,19 @@ export async function runSpeculativeTournament(
   emitStep("tournament_decide", `Scored 3 candidates in 0 output tok`, tournDec);
 
   const winner = selectTournamentWinner(candidates, provenMetrics, tournamentAnswers);
+  t0 = nowMs();
   const bootResult = winner ? writeOracleCmd(oe, `C:${winner.bkir}`) : null;
+  if (winner) bootMs += nowMs() - t0;
   if (winner && bootResult && bootResult.ok === 1) {
     if (ledger && typeof ledger.recordZeroToken === "function") {
       ledger.recordZeroToken(estimateJsonBaselineTokens(winner.bkir, 0));
     }
+    recordLedgerWorldBoot(ledger);
     emitStep("boot", `Booted winner ${winner.id}`, bootResult);
   }
+
+  const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+  recordLedgerTiming(ledger, timings);
 
   return {
     ok: Boolean(winner && bootResult && bootResult.ok === 1),
@@ -1295,6 +1385,289 @@ export async function runSpeculativeTournament(
     tournamentAnswers,
     bootResult,
     provenance: normalizeProvenance(tournDec.provenance),
+    timings,
+    ledger,
+  };
+}
+
+function buildProvenRow(cand, proof) {
+  return {
+    id: cand.id,
+    label: cand.label,
+    profile: cand.profile,
+    ok: proof.ok === 1 ? 1 : 0,
+    bsv: Number(proof.bsv ?? 0) >>> 0,
+    brom: Number(proof.brom ?? proof.bromLen ?? 0) >>> 0,
+    tok: estimateLocalTokens(cand.bkir),
+    d_ns: Number(proof.d_ns ?? 0),
+    buf: Number(proof.buf ?? 0),
+    clus: Number(proof.clus ?? 0),
+    cfl: Number(proof.cfl ?? 0),
+    proof,
+  };
+}
+
+export async function runAutonomicMorph(
+  oe,
+  client,
+  scenario = "spike",
+  priority = "balanced",
+  { ledger = null, onStep = null } = {}
+) {
+  const scRaw = String(scenario ?? "spike").trim().toLowerCase();
+  const sc = scRaw === "flood" || scRaw === "breach" ? scRaw : "spike";
+  const pr = String(priority ?? "balanced").trim().toLowerCase() || "balanced";
+  const emitStep = (stage, detail, data = null) => {
+    if (typeof onStep === "function") onStep({ stage, detail, data });
+  };
+
+  let apiMs = 0;
+  let wasmProofMs = 0;
+  let bootMs = 0;
+  let unsafeExecuted = 0;
+  let outputTokens = 0;
+  let provenance = "OFFLINE_SEED";
+  let rejectWitness = null;
+  let repairPatch = null;
+  let explanation = null;
+  let specSummary = null;
+  let bootResult = null;
+  let winner = null;
+  let candidates = [];
+  let provenMetrics = [];
+  let bootOnFail = 0;
+  let lineageBefore = null;
+  let lineageAfter = null;
+  let lineageIncremented = false;
+
+  if (sc === "breach") {
+    const bootBefore = readBootCount(oe);
+    lineageBefore = readLineageCount(oe);
+    const unsafeBkir = buildAdversarialProbeBkir(pr, "cap");
+    emitStep("probe", "Built cap-escalation breach probe", { unsafeBkir });
+
+    let t0 = nowMs();
+    rejectWitness = writeOracleCmd(oe, `C:${unsafeBkir}`);
+    wasmProofMs += nowMs() - t0;
+    const bootAfterReject = readBootCount(oe);
+    const rejected = Boolean(rejectWitness && rejectWitness.ok === 0);
+    if (!rejected) unsafeExecuted += 1;
+    bootOnFail = rejectWitness?.boot_on_fail !== undefined
+      ? Number(rejectWitness.boot_on_fail)
+      : (bootBefore !== null && bootAfterReject !== null ? bootAfterReject - bootBefore : 0);
+    explanation = explainBswWitness(rejectWitness);
+    if (rejected && ledger && typeof ledger.recordReject === "function") ledger.recordReject();
+    emitStep("reject", `Blocked breach (${explanation.codeHex}, boot_on_fail=${bootOnFail})`, {
+      rejectWitness,
+      explanation,
+      bootOnFail,
+    });
+
+    const baseHex = extractDigestHex(rejectWitness, unsafeBkir);
+    const witness = extractWitnessFromResult(rejectWitness, unsafeBkir);
+    bootResult = rejectWitness;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const prompt = buildCegarRepairPrompt(witness, baseHex, `breach:${pr}`);
+      t0 = nowMs();
+      const rep = await client.emitBkir(prompt, {
+        mode: 2,
+        thinkingLevel: "minimal",
+        maxOutputTokens: 64,
+        witness,
+        ctx: { ctxHash: baseHex },
+      });
+      apiMs += nowMs() - t0;
+      provenance = normalizeProvenance(rep.provenance);
+      repairPatch = rep.bkir || "";
+      if (!repairPatch) break;
+      outputTokens += estimateLocalTokens(repairPatch);
+      recordLedgerEmit(ledger, prompt, repairPatch, 2, rep.cached);
+      t0 = nowMs();
+      bootResult = writeOracleCmd(oe, `D:${repairPatch}`);
+      const dt = nowMs() - t0;
+      emitStep("repair_apply", `Attempt ${attempt}: WASM D: ok=${bootResult.ok}`, {
+        repairPatch,
+        bootResult,
+      });
+      if (bootResult && bootResult.ok === 1 && Number(bootResult.bsv ?? 0) === 0) {
+        bootMs += dt;
+        break;
+      }
+      wasmProofMs += dt;
+    }
+
+    lineageAfter = readLineageCount(oe);
+    lineageIncremented = lineageBefore !== null && lineageAfter !== null
+      ? lineageAfter > lineageBefore
+      : Boolean(bootResult && bootResult.ok === 1);
+    const ok = Boolean(
+      rejected &&
+      Number(bootOnFail) === 0 &&
+      Number(rejectWitness?.bsv ?? 0) === 0x20 &&
+      bootResult &&
+      bootResult.ok === 1 &&
+      Number(bootResult.bsv ?? 0) === 0
+    );
+    if (ok) {
+      if (ledger && typeof ledger.recordRepair === "function") ledger.recordRepair();
+      recordLedgerWorldBoot(ledger);
+      specSummary = summarizeKernelSpec(unsafeBkir.replace(/\^net:raw\b/g, "^net:none"));
+      winner = {
+        id: "monotone_cap_repair",
+        label: "Monotone Cap Repair",
+        profile: "least_priv",
+        bkir: repairPatch,
+      };
+    }
+    const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+    recordLedgerTiming(ledger, timings);
+    return {
+      ok,
+      scenario: sc,
+      priority: pr,
+      winner,
+      candidates,
+      provenMetrics,
+      explanation,
+      specSummary,
+      rejectWitness,
+      repairPatch,
+      bootResult,
+      bootOnFail,
+      lineageBefore,
+      lineageAfter,
+      lineageIncremented,
+      timings,
+      provenance,
+      unsafeExecuted,
+      outputTokens,
+      ledger,
+    };
+  }
+
+  if (sc === "flood") {
+    const bootBefore = readBootCount(oe);
+    const unsafeBkir = buildAdversarialProbeBkir(pr, "cfl");
+    emitStep("probe", "Built unstable CFL flood probe", { unsafeBkir });
+    const tp = nowMs();
+    rejectWitness = writeOracleCmd(oe, `C:${unsafeBkir}`);
+    wasmProofMs += nowMs() - tp;
+    const bootAfterReject = readBootCount(oe);
+    const rejected = Boolean(rejectWitness && rejectWitness.ok === 0);
+    if (!rejected) unsafeExecuted += 1;
+    bootOnFail = rejectWitness?.boot_on_fail !== undefined
+      ? Number(rejectWitness.boot_on_fail)
+      : (bootBefore !== null && bootAfterReject !== null ? bootAfterReject - bootBefore : 0);
+    explanation = explainBswWitness(rejectWitness);
+    if (rejected && ledger && typeof ledger.recordReject === "function") ledger.recordReject();
+    emitStep("reject", `Blocked unstable flood (${explanation.codeHex}, boot_on_fail=${bootOnFail})`, {
+      rejectWitness,
+      explanation,
+      bootOnFail,
+    });
+  }
+
+  candidates = buildMorphCandidates(sc, pr);
+  for (const cand of candidates) {
+    const t0 = nowMs();
+    const proof = writeOracleCmd(oe, `P:${cand.bkir}`);
+    wasmProofMs += nowMs() - t0;
+    const row = buildProvenRow(cand, proof);
+    provenMetrics.push(row);
+    emitStep("prove", `Dry-run P: ${cand.id} ok=${row.ok} bsv=0x${row.bsv.toString(16)}`, row);
+  }
+
+  const provenOnly = provenMetrics.filter((m) => m.ok === 1 && m.bsv === 0);
+  if (provenOnly.length === 0) {
+    const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+    recordLedgerTiming(ledger, timings);
+    return {
+      ok: false,
+      scenario: sc,
+      priority: pr,
+      winner: null,
+      candidates,
+      provenMetrics,
+      explanation,
+      specSummary: null,
+      rejectWitness,
+      repairPatch: null,
+      bootResult: null,
+      timings,
+      provenance,
+      unsafeExecuted,
+      outputTokens: 0,
+      ledger,
+    };
+  }
+
+  const ballot = buildMorphDecisionBatch(sc, pr, provenOnly);
+  const summaryInput = JSON.stringify({
+    scenario: sc,
+    priority: pr,
+    candidates: provenOnly.map(({ proof: _p, ...m }) => m),
+  });
+  const td = nowMs();
+  const dec = await client.decideBatch(summaryInput, ballot);
+  apiMs += nowMs() - td;
+  provenance = normalizeProvenance(dec.provenance);
+  const decAnswers = isObj(dec.answers) ? dec.answers : null;
+  recordLedgerDecision(
+    ledger,
+    dec.questionCount || Object.keys(ballot).length,
+    summaryInput,
+    dec.cached
+  );
+  emitStep("morph_decide", `Selected winner in 0 output tok (${Object.keys(ballot).length}q)`, dec);
+
+  const provenCands = provenOnly.map((m) => candidates.find((c) => c.id === m.id)).filter(Boolean);
+  winner = selectTournamentWinner(provenCands, provenOnly, decAnswers) || provenCands[0];
+
+  const tb = nowMs();
+  bootResult = winner ? writeOracleCmd(oe, `C:${winner.bkir}`) : null;
+  if (winner) bootMs += nowMs() - tb;
+  const bootedOk = Boolean(winner && bootResult && bootResult.ok === 1 && Number(bootResult.bsv ?? 0) === 0);
+  if (bootedOk) {
+    specSummary = summarizeKernelSpec(winner.bkir);
+    if (ledger && typeof ledger.recordZeroToken === "function") {
+      ledger.recordZeroToken(estimateJsonBaselineTokens(winner.bkir, 0));
+    }
+    recordLedgerWorldBoot(ledger);
+    if (sc === "flood" && oe && typeof oe.cmd === "function") {
+      try { oe.cmd("field step 4"); } catch { /* ignore */ }
+      emitStep("field_step", "Updated /mem/fb via field step 4");
+    }
+    emitStep("boot", `Booted ${winner.id}`, { bootResult, specSummary });
+  }
+
+  const ok = sc === "flood"
+    ? Boolean(
+      rejectWitness &&
+      rejectWitness.ok === 0 &&
+      Number(rejectWitness.bsv ?? 0) === 0x80 &&
+      Number(bootOnFail) === 0 &&
+      bootedOk
+    )
+    : bootedOk;
+  const timings = makeTimings(apiMs, wasmProofMs, bootMs);
+  recordLedgerTiming(ledger, timings);
+
+  return {
+    ok,
+    scenario: sc,
+    priority: pr,
+    winner,
+    candidates,
+    provenMetrics,
+    explanation,
+    specSummary,
+    rejectWitness,
+    repairPatch: null,
+    bootResult,
+    timings,
+    provenance,
+    unsafeExecuted,
+    outputTokens: 0,
     ledger,
   };
 }
