@@ -8,7 +8,7 @@
   var PROMPT_FALLBACK = "oe[fd00:b007::1]:/ $";
   var ALLOWED_ROOT_RE = /^\/(?:ctl|ns|clu|net|key|proof|proc|mem|snap|synth|bios)(?:\/|$)/;
   var KEY_VAL_RE = /^([a-zA-Z_][a-zA-Z0-9_.-]*)=([^\s]+)$/;
-  var TAG_RE = /^(?:F[1-5]|B[0-6]|CEGAR|MESH|EMERGE|TELEPORT|FIELDLAB|BLN1|BSC1|BSW1|BOE1|BROM1|CLU-128|BNC-FDA|LOCAL_OFFLINE|OFFLINE_SEED|BCL-1|9PX)$/;
+  var TAG_RE = /^(?:F[1-5]|B[0-6]|CEGAR|MESH|EMERGE|TELEPORT|FIELDLAB|BLN1|BSC1|BSW1|BOE1|BROM1|CLU-128|BNC-FDA|LOCAL_OFFLINE|OFFLINE_SEED|LIVE_GEMINI|CACHE_HIT|BCL-1|9PX)$/;
   var ACT_NAMES = [
     "NONE", "BOOT_OK", "CEGAR", "QSP_SWAP",
     "ROLLBACK", "QUAR", "PROMOTE", "BYP_ON", "BYP_OFF"
@@ -47,6 +47,8 @@
   var histDraft = "";
   var lastCons = "";
   var lastFieldSummary = "ready";
+  var lastBootInfo = null;
+  var cmdInterceptor = null;
   var textDec = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: false }) : null;
 
   /* ── Safe DOM & Binary Helpers (zero innerHTML on untrusted text) ────────── */
@@ -157,9 +159,9 @@
       parent.appendChild(el("span", "tok-k", k));
       parent.appendChild(document.createTextNode("="));
       var vCls = "tok-val";
-      if (v === "PASS" || v === "ok" || v === "BSV_OK") vCls = "tok-ok";
+      if (v === "PASS" || v === "ok" || v === "BSV_OK" || v === "LIVE_GEMINI") vCls = "tok-ok";
       else if (v === "FAIL" || v === "BOE_BOMB" || k === "bcl_err" || (k === "rc" && v !== "0")) vCls = "tok-err";
-      else if (v === "LOCAL_OFFLINE" || v === "OFFLINE_SEED") vCls = "tok-p";
+      else if (v === "LOCAL_OFFLINE" || v === "OFFLINE_SEED" || v === "CACHE_HIT") vCls = "tok-p";
       parent.appendChild(el("span", vCls, v));
       return;
     }
@@ -217,6 +219,13 @@
     ui.provPill.className = "oe-pill" + (cls ? " " + cls : "");
   }
 
+  function setProvenance(badge) {
+    var b = String(badge || "LOCAL_OFFLINE");
+    state.provenance = b;
+    var cls = (b === "LIVE_GEMINI" || b === "LOCAL_OFFLINE") ? "ok" : (b === "ERROR" ? "err" : "");
+    setProvPill(b, cls);
+  }
+
   function fmtErr(err) {
     if (!err) return "unknown error";
     var m = err.message ? String(err.message) : String(err);
@@ -235,8 +244,10 @@
   /* ── Layout Builder (Rio Tiled Dark Editor) ──────────────────────────────── */
   function buildUi(root) {
     root.textContent = "";
+    ui.root = root;
 
     var top = el("header", "oe-top");
+    ui.top = top;
     var topL = el("div", "oe-top-l");
     var brand = el("span", "oe-brand");
     brand.appendChild(el("b", "", "bootstrap"));
@@ -404,6 +415,7 @@
 
     /* Bottom chord strip */
     var bar = el("footer", "oe-chords");
+    ui.bar = bar;
     for (var i = 0; i < CHORDS.length; i++) {
       (function (ch) {
         var b = el("button", "oe-chord");
@@ -569,6 +581,69 @@
     }
   }
 
+  function readLiveReport() {
+    if (!oe || !oe.exports || typeof oe.exports.oe_arena_ctl !== "function" || !oe.memory) {
+      return false;
+    }
+    try {
+      var r = oe.exports.oe_arena_ctl(5, 0, 0);
+      var m = new Uint8Array(oe.memory.buffer);
+      if (r < 0 || r + 576 > m.length) return false;
+      var pcr = [];
+      for (var i = 0; i < 7; i++) pcr.push(hexBytes(m, r + 288 + i * 32, 32));
+      var cgaParts = [];
+      for (var j = 0; j < 8; j++) cgaParts.push(hexBytes(m, r + 208 + j * 2, 2));
+      var v4 = m[r + 59] + "." + m[r + 58] + "." + m[r + 57] + "." + m[r + 56];
+      var rootHex = hexBytes(m, r + 144, 32);
+      var bm = m[r + 8];
+      applyBootInfo({
+        rootId: rootHex,
+        cgaV6: cgaParts.join(":"),
+        nat64V4: v4,
+        pcr: pcr,
+        report: { bootMode: bm }
+      });
+      if (lastBootInfo) {
+        lastBootInfo.rootId = rootHex;
+        lastBootInfo.cgaV6 = state.cgaV6;
+        lastBootInfo.nat64V4 = v4;
+        lastBootInfo.pcr = pcr;
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function refreshLiveState(res) {
+    var gotLive = readLiveReport();
+    if (res && typeof res === "object") {
+      var rv = res.rootId || res.root;
+      if (rv && (!gotLive || !state.rootId || String(rv).length >= state.rootId.length)) {
+        state.rootId = String(rv);
+      }
+      var cv = res.cgaV6 || res.cga;
+      if (cv && (!gotLive || !state.cgaV6 || String(cv).length >= state.cgaV6.length)) {
+        state.cgaV6 = String(cv);
+      }
+      if (res.nat64V4) state.nat64V4 = String(res.nat64V4);
+      if (Array.isArray(res.pcr) && res.pcr.length) {
+        state.pcr = res.pcr.slice(0, 7).map(String);
+      } else if (res.pcr0 && (!gotLive || !state.pcr[0] || String(res.pcr0).length >= state.pcr[0].length)) {
+        state.pcr[0] = String(res.pcr0);
+      }
+      if (lastBootInfo) {
+        lastBootInfo.rootId = state.rootId;
+        lastBootInfo.cgaV6 = state.cgaV6;
+        lastBootInfo.nat64V4 = state.nat64V4;
+        lastBootInfo.pcr = state.pcr.slice(0, 7);
+        if (res.epoch !== undefined) lastBootInfo.epoch = res.epoch;
+        if (res.lineage !== undefined) lastBootInfo.lineage = res.lineage;
+      }
+    }
+    refreshAll();
+  }
+
   function refreshAll() {
     syncReport();
     renderStatusAndNet();
@@ -616,45 +691,60 @@
     }
   }
 
-  async function exportHtml() {
+  async function exportHtml(overrideBoe, opts) {
     try {
       var hashStr = "";
-      if (oe && typeof oe.exportBoe === "function") {
-        var raw = toU8(oe.exportBoe());
-        if (raw && raw.length) {
-          var deflated = await compressRaw(raw);
-          hashStr = "#boe=v1." + b64UrlEncode(deflated);
-        }
+      var raw = toU8(overrideBoe) ||
+        (oe && typeof oe.exportBoe === "function" ? toU8(oe.exportBoe()) : null);
+      if (raw && raw.length) {
+        var deflated = await compressRaw(raw);
+        hashStr = "#boe=v1." + b64UrlEncode(deflated);
       }
       var clone = document.documentElement.cloneNode(true);
       var mount = clone.querySelector("#oe-root");
       if (mount) mount.textContent = "";
+      var stripped = false;
+      var dropIds = ["#oe-byok", "#oe-codesign", "#oe-live", "#oe-live-style", "#oe-live-bar"];
+      for (var d = 0; d < dropIds.length; d++) {
+        var node = clone.querySelector(dropIds[d]);
+        if (node && node.parentNode) {
+          node.parentNode.removeChild(node);
+          stripped = true;
+        }
+      }
+      if (stripped || (opts && opts.offline)) {
+        var csp = clone.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        if (csp) {
+          csp.setAttribute(
+            "content",
+            "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; worker-src blob:;"
+          );
+        }
+      }
       var pay = clone.querySelector("#oe-payload");
       if (pay) {
-        var src = pay.textContent.replace(/window\.__OE_INIT_HASH__=[^;]*;/g, "");
+        var src = pay.textContent
+          .replace(/window\.__OE_INIT_HASH__=[^;]*;/g, "")
+          .replace(/window\.__OE_BOE_B64__=[^;]*;/g, "");
         if (hashStr) {
           src += "window.__OE_INIT_HASH__=" + JSON.stringify(hashStr) + ";";
         }
         pay.textContent = src;
       }
+      var fname = (opts && opts.filename) ? String(opts.filename) : "bootstrap-snapshot.html";
       var docText = "<!doctype html>\n" + clone.outerHTML + "\n";
       var blob = new Blob([docText], { type: "text/html;charset=utf-8" });
-      triggerDownload(blob, "bootstrap-snapshot.html");
-      appendLine("export --html PASS bytes=" + docText.length + " hash_len=" + hashStr.length + " file=bootstrap-snapshot.html");
+      triggerDownload(blob, fname);
+      appendLine("export --html PASS bytes=" + docText.length + " hash_len=" + hashStr.length + " file=" + fname);
+      return { bytes: docText.length, hashLen: hashStr.length, filename: fname };
     } catch (err) {
       setErr("export .html failed: " + fmtErr(err));
+      return null;
     }
   }
 
   /* ── Command Execution & Keyboard Chords ─────────────────────────────────── */
-  function runCommand(raw, echoCmd, demoTag) {
-    var cmd = String(raw || "").trim();
-    if (!cmd) return;
-    if (cmd === "clear" || cmd === "cls" || cmd === "@clear") {
-      clearCons();
-      return;
-    }
-    if (echoCmd !== false) appendLine(promptText() + " " + cmd, "echo");
+  function runOeCmd(cmd, demoTag) {
     if (cmd === "export --html" || cmd === "share --html") {
       state.cmdCount++;
       exportHtml();
@@ -694,6 +784,40 @@
       setErr(fmtErr(err));
     }
     refreshAll();
+  }
+
+  function runCommand(raw, echoCmd, demoTag) {
+    var cmd = String(raw || "").trim();
+    if (!cmd) return;
+    if (cmd === "clear" || cmd === "cls" || cmd === "@clear") {
+      clearCons();
+      return;
+    }
+    if (echoCmd !== false) appendLine(promptText() + " " + cmd, "echo");
+    if (cmdInterceptor) {
+      try {
+        var iRes = cmdInterceptor(cmd);
+        if (iRes && typeof iRes.then === "function") {
+          iRes.then(function (handled) {
+            if (!handled) runOeCmd(cmd, demoTag);
+            else refreshAll();
+          }, function (err) {
+            setErr(fmtErr(err));
+            refreshAll();
+          });
+          return;
+        }
+        if (iRes) {
+          refreshAll();
+          return;
+        }
+      } catch (err) {
+        setErr(fmtErr(err));
+        refreshAll();
+        return;
+      }
+    }
+    runOeCmd(cmd, demoTag);
   }
 
   function triggerChord(ch) {
@@ -741,8 +865,11 @@
   function onGlobalKeyDown(ev) {
     if (ev.ctrlKey || ev.metaKey) return;
     var active = document.activeElement;
-    var typing = active === ui.cmd && ui.cmd.value.length > 0;
-    if (typing && !ev.altKey) return;
+    var tag = active && active.tagName ? active.tagName.toUpperCase() : "";
+    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") &&
+        (active !== ui.cmd || ui.cmd.value.length > 0) && !ev.altKey) {
+      return;
+    }
     var k = ev.key.toLowerCase();
     for (var i = 0; i < CHORDS.length; i++) {
       if (CHORDS[i].key === k) {
@@ -783,6 +910,7 @@
       if (!br || br.rc !== 0) {
         throw new Error("oe_boot rc=" + (br ? br.rc : "null"));
       }
+      lastBootInfo = br;
       applyBootInfo(br);
 
       if (bootHash && bootHash.indexOf("#boe=v1.") === 0) {
@@ -790,6 +918,7 @@
           var hRes = await oe.importFragment(bootHash);
           if (!hRes) throw new Error("invalid #boe=v1. fragment");
           if (hRes.rc < 0) throw new Error("importBoe rc=" + hRes.rc);
+          readLiveReport();
           appendLine("hash #boe=v1. import PASS bytes=" + hRes.bytes);
         } catch (hErr) {
           var hMsg = fmtErr(hErr);
@@ -827,6 +956,28 @@
     var root = document.getElementById("oe-root");
     if (!root) return;
     buildUi(root);
+    globalThis.__OE_RDC1__ = {
+      getOE: function () { return oe; },
+      getBootInfo: function () { return lastBootInfo; },
+      refreshLiveState: refreshLiveState,
+      appendLine: appendLine,
+      setProvenance: setProvenance,
+      registerInterceptor: function (fn) {
+        cmdInterceptor = typeof fn === "function" ? fn : null;
+      },
+      getDom: function () {
+        return {
+          root: ui.root,
+          header: ui.top,
+          chords: ui.bar,
+          log: ui.cons,
+          input: ui.cmd
+        };
+      },
+      exportOfflineHtml: function (boeBytes) {
+        return exportHtml(boeBytes, { offline: true, filename: "bootstrap-world.html" });
+      }
+    };
     document.addEventListener("keydown", onGlobalKeyDown);
     bootOe();
   }

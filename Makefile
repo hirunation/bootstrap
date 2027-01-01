@@ -444,16 +444,49 @@ check-p5:
 	$(NODE) tests/test_k6_tokens.mjs
 	$(NODE) tests/test_p5_edge_gates.mjs
 
+# ── Phase v0.2: Dual Live-Bundle, Co-Design Gates & Reproducibility ────────
+LIVE_SRCS := edge/template_live.html edge/pack_live.mjs edge/live_bridge.js \
+             edge/codesign.mjs edge/oracle_client.mjs edge/byok_worker.js
+
+.PHONY: html-live check-v2 repro-v2
+
+dist/bootstrap-live.html: build/libbootstrap-core.wasm $(WEB_SRCS) $(LIVE_SRCS) Makefile
+	@mkdir -p $(dir $@)
+	$(NODE) edge/pack_live.mjs
+	@ls -l $@
+
+html-live: dist/bootstrap-live.html
+
+check-v2: html html-live
+	$(NODE) tests/test_v2_codesign.mjs
+
+repro-v2: build/libbootstrap-core.wasm $(WEB_SRCS) $(LIVE_SRCS) Makefile
+	@mkdir -p dist
+	@rm -f dist/bootstrap-live.html
+	@SOURCE_DATE_EPOCH=0 LC_ALL=C $(NODE) edge/pack_live.mjs
+	@h1=$$(sha256sum dist/bootstrap-live.html | awk '{print $$1}'); \
+	 rm -f dist/bootstrap-live.html; \
+	 SOURCE_DATE_EPOCH=0 LC_ALL=C $(NODE) edge/pack_live.mjs; \
+	 h2=$$(sha256sum dist/bootstrap-live.html | awk '{print $$1}'); \
+	 echo "repro-v2: run1=$$h1 run2=$$h2"; \
+	 if [ "$$h1" != "$$h2" ]; then \
+	   echo "[FAIL] repro-v2: dist/bootstrap-live.html SHA-256 mismatch!" >&2; \
+	   exit 1; \
+	 fi; \
+	 echo "[PASS] repro-v2: bit-identical dist/bootstrap-live.html (sha256=$$h1)"
+
 check-all:
 	$(MAKE) check-p1
 	$(MAKE) check-p2
 	$(MAKE) check-p3
 	$(MAKE) check-p4
 	$(MAKE) check-p5
+	$(MAKE) check-v2
 	$(MAKE) repro
 	$(MAKE) repro-p2
 	$(MAKE) repro-p3
 	$(MAKE) repro-p4
+	$(MAKE) repro-v2
 
 clean:
 	rm -rf build

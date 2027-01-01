@@ -1,6 +1,12 @@
 # bootstrap
 
-`bootstrap` v0.1 is a portable, single-file Operating Environment (OE) built around Reset-Vector-0 Micro-BIOS Genesis (`Θ_boot`), collapsing Plan 9 namespaces (`9PX`), capability-isolated execution (`CapSlot64` + `TBVM-1`/`CLU-128`), fixed-denominator Network Calculus (`BNC-FDA`, `D₀ = 10⁹`), and Mathlib-free Lean 4 proof-carrying verification into one `117.7 KiB` offline HTML file (`dist/bootstrap.html`, zero external requests, zero COOP/COEP) and one `310.6 KiB` stripped native C17 binary (`build/bin/bootstrap`). An immutable trust root (`Σ₀` + `bsv_cert_check`, `4,113 B` gzip-9 WASM) blocks instruction `1` until every genesis ROM, repair patch, or hot-swapped fused logic unit carries a verified `BSC1` certificate, turning untrusted runtime synthesis into proof-carrying metamorphic emergence through a two-method Gemini API plug-in (`SynthesisOracle`: Gemini Decisions API + Gemini Interactions API, `store: false`).
+`bootstrap` v0.2 is a portable, dual-mode single-HTML Operating Environment (OE) built around Reset-Vector-0 Micro-BIOS Genesis (`Θ_boot`), collapsing Plan 9 namespaces (`9PX`), capability-isolated execution (`CapSlot64` + `TBVM-1`/`CLU-128`), fixed-denominator Network Calculus (`BNC-FDA`, `D₀ = 10⁹`), and Mathlib-free Lean 4 proof-carrying verification into:
+
+- **Offline Airgapped Quine (`dist/bootstrap.html`):** **`128,541 B` (`125.5 KiB`)**, strict `connect-src 'none'`, zero external requests, zero COOP/COEP — double-click over `file://`.
+- **Live Co-Design OE (`dist/bootstrap-live.html`):** **`223,583 B` (`218.3 KiB`)**, zero `'unsafe-eval'`, zero CDNs — embeds the `2,981 B` gzip RAM-only BYOK Worker, `edge/codesign.mjs`, `edge/oracle_client.mjs`, **0-output-token Decisions API synthesis**, **schema-locked `store: false` Interactions API CEGAR repair**, **3-way Speculative Fork Tournament**, live Token Efficiency HUD, and one-click **Export Offline Quine (.html)**.
+- **Native CLI (`build/bin/bootstrap` + `edge/cli_live.mjs`):** **`281,160 B` (`274.6 KiB`)** stripped C17 binary + zero-dep Node 20 live bridge (`synth`, `cegar`, `tournament`, `calibrate`).
+
+An immutable trust root (`Σ₀` + `bsv_cert_check`, `4,113 B` gzip-9 WASM, `1,200/1,200` bit-exact against Lean 4) blocks instruction `1` until every synthesized ROM, repair patch, or fused logic unit carries a verified `BSC1` certificate, treating Gemini as an untrusted high-leverage synthesizer behind a mathematically closed hardware-grade gate.
 
 Built for the **Build the future with the Gemini API: New Year Virtual Hackathon** (December 31, 2026 – January 10, 2027).
 
@@ -28,118 +34,88 @@ Built for the **Build the future with the Gemini API: New Year Virtual Hackathon
   └───────────────────────────────┬─────────────────────────────────────────────┘
                                   ▼  Live Prompt: oe[fd00:b007::1]:/ $
         ┌─────────────────────────┴──────────────────────────┐
-        │  Core Nucleus (libbootstrap-core.wasm, 112.3 KiB)  │
+        │  Core Nucleus (libbootstrap-core.wasm, 115.5 KiB)  │
         │  1 env.memory · 10 "b".* imports · 7 exports       │
-        │  OES1 256 KiB slab · P-Radix fork · 2 × 64B rings  │
+        │  /synth/oracle live C: / D: / P: protocol          │
         └──────────┬─────────────────────────┬───────────────┘
-                   │ Offline (P1–P4)         │ Optional Live Plug-In (P5)
+                   │ Airgap (connect:none)   │ Two-Stroke Co-Design (edge/)
                    ▼                         ▼
              LocalOracle             edge/ GeminiOracle
-           (LOCAL_OFFLINE)    ┌─────────────────────────────────┐
-                              │ Stroke 1: Decisions API         │
-                              │   gemini-decision-2 / -1        │
-                              │   (0 output tokens, GDG-1)      │
-                              │ Stroke 2: Interactions API      │
-                              │   store: false · BK-IR/D deltas │
-                              │   (5-layer Quota Shield / BYOK) │
-                              └─────────────────────────────────┘
+           (LOCAL_OFFLINE)    ┌──────────────────────────────────────┐
+                              │ Stroke 1: Decisions API (0 out tok)  │
+                              │   models/gemini-decision-2 / -1      │
+                              │   8q genesis + 3-way P: tournament   │
+                              │ Stroke 2: Interactions API           │
+                              │   store: false · response_format     │
+                              │   thinking_level + seed · BK-IR/D-J  │
+                              │   5-layer shield · 429 breaker       │
+                              └──────────────────────────────────────┘
 ```
 
 Every `9PX` path stays inside the `10+1` root namespace: `/ctl`, `/ns`, `/clu`, `/net`, `/key`, `/proof`, `/proc`, `/mem`, `/snap`, `/synth`, plus boot-only `/bios` (unmounted at `B6`).
 
 ## Quickstart
 
-### 1. Browser OE — Zero Network, Zero Install
+### 1. Offline Airgapped Browser OE (`dist/bootstrap.html`)
 
-Open [`dist/bootstrap.html`](dist/bootstrap.html) directly in a modern browser (`file://`). It boots offline in `70–104 ms` with `crossOriginIsolated === false`, `0` network requests, and `0` console errors. Use the Rio-tiled `RDC-1` terminal prompt or single-key chords:
+Open [`dist/bootstrap.html`](dist/bootstrap.html) directly in a modern browser (`file://`). It boots offline in `~70–105 ms` with `0` network calls and `crossOriginIsolated: false`. Press `[1]`–`[5]` for `F1 CEGAR`, `F2 Mesh`, `F3 CLU`, `F4 Fork`, and `F5 FieldLab`.
 
-- `[1]` `F1 CEGAR` — reject malformed certificate (`boot_on_fail=0`), patch with `BK-IR/D`, verify
-- `[2]` `F2 Mesh` — 3-OE `10×` burst under `BNC-FDA` (`0` control drops)
-- `[3]` `F3 CLU` — zero-drop hot-swap to fused `CLU-128` superop (`5.33×` gas reduction)
-- `[4]` `F4 Fork` — `P-Radix` fork, `BOE1` teleport, lease strip, tamper rejection
-- `[5]` `F5 Field` — `32×32` `Q32.32` shallow-water wave raster rendered in `/mem/fb` (`0`-bit mass drift)
-- `export .html` / `export .boe` — self-contained quine snapshot download (`#boe=v1.` streaming bomb guard at `16 MiB`)
+### 2. Live Co-Design OE (`edge/server.mjs` → `dist/bootstrap-live.html`)
 
-### 2. Native CLI (`build/bin/bootstrap`)
+```bash
+# Local loopback (reads GEMINI_API_KEY strictly from env; honest OFFLINE_SEED if unset)
+HOST=127.0.0.1 PORT=8080 CSP_PROFILE=edge-proxy node edge/server.mjs
 
-```sh
-make cli
+# Optional Cloud Run container (build from repo root; key injected solely via Secret Manager)
+docker build -f edge/Dockerfile -t bootstrap-oracle .
+```
+
+Open `http://127.0.0.1:8080/` and click:
+- **`[6] Synth 0-Tok`**: 8-question **0-output-token Decisions API** → algebraic `BK-IR` projection → WASM `C:` compile, `Σ₀` prove, live boot, `BLN1` lineage commit.
+- **`[7] Live CEGAR`**: Adversarial probe → `Σ₀` rejects (`0x50`, `boot_on_fail=0`) → 48B `BSW1` witness → minimal repair patch → WASM `D:` heal & boot.
+- **`[8] 3-Way Tournament`**: 3 speculative WASM `P:` proofs → 1 batched 0-output-token Decisions call → winner live-booted.
+- **`synth "<goal>"`** / **`synth --gen "<goal>"`** / **`cegar [bnc|cap|cfl|clu]`** / **`tournament "<goal>"`** / **`Export Offline Quine (.html)`** (downloads a strict `connect-src 'none'` HTML carrying the synthesized `BOE1` via `#boe=v1.`).
+
+### 3. Native CLI & Live Node Bridge
+
+```bash
+# Stripped freestanding C17 CLI (offline flagships F1..F5)
 ./build/bin/bootstrap --demo all
 ./build/bin/bootstrap --boot-report-json
-./build/bin/bootstrap --cmd "help"
+
+# Zero-dep Node 20 live bridge (uses in-process loopback or --edge <url>)
+node edge/cli_live.mjs synth "4-node low-latency ring" --json
+node edge/cli_live.mjs cegar "sensor link" --fault bnc --json
+node edge/cli_live.mjs tournament "fast airgap mesh" --json
+node edge/cli_live.mjs calibrate --json
 ```
 
-Sample `--demo all` output (`LOCAL_OFFLINE`):
+## Verified Metrics (`make check-all`)
 
-```text
-[F1 CEGAR] PASS | prov=LOCAL_OFFLINE | reject_rc=0x50 boot_on_fail=0 | repair=40B (18 tok) verify_us=0 | root=504dcdea738c134f
-[F2 MESH]  PASS | prov=LOCAL_OFFLINE | nodes=3 burst=10x admitted=30 ctrl_drop=0 Q=600/740 D=4000000/4200000ns | tx=e2800294119e3ac6
-[F3 CLU]   PASS | prov=LOCAL_OFFLINE | gas 96->18 (5.33x) drop=0 bad_rej=1 rollback=1 | eq=22d2eb4ed1faf1f0
-[F4 FORK]  PASS | prov=LOCAL_OFFLINE | boe=4736B fork_us=0 isolated=1 lease_strip=1 tamper_rej=1 match=1 | root=6de6db9a856f3f3f
-[F5 FLAB]  PASS | prov=LOCAL_OFFLINE | steps=64 dt=1000ms cfl_rej=1 drift=0 alerts=4 drop=0 fork_safe=1 | state=9f3d52bba04fd777
-Summary: 5/5 flagships verified (provenance=LOCAL_OFFLINE)
-```
-
-### 3. Optional Live Gemini Plug-In (`edge/` + Cloud Run)
-
-`bootstrap` runs completely offline without keys. Phase P5 adds a stateless edge proxy (`edge/server.mjs` + `edge/Dockerfile`, default `PORT=8080`, `CSP_PROFILE=edge-proxy`, C17↔JS BLAKE3-256 `12/12` parity), client seam (`edge/oracle_client.mjs`, `20,205 B`), frozen prompt prefix (`edge/prefix_v1.json`, `3,873 B`), and an optional RAM-only BYOK Web Worker (`edge/byok_worker.js`, `8,031 B` raw / `2,624 B` GNU `gzip -9c` `≤ 3,072 B`). Status: **READY** (local loopback edge + `edge/Dockerfile` verified; live Cloud Run URL and live `AQ.*` key smoke test pending operator deploy):
-
-```sh
-# Local proxy (reads restricted key strictly from environment)
-export GEMINI_API_KEY="<your-key>"
-export CSP_PROFILE=edge-proxy
-node edge/server.mjs
-
-# Optional Cloud Run deployment (operator-run; Secret Manager holds GEMINI_API_KEY)
-gcloud run deploy bootstrap-edge \
-  --source edge \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
-```
-
-## Verified Metrics
-
-All `P1–P5` local/mock/WASM measurements below are verified end-to-end (`make check-p1`..`check-p5`). Live Cloud Run external deployment and live `AQ.*` key smoke testing are **READY** (pending operator deploy).
-
-| Artifact / Gate | Measured Result | Ceiling / Requirement | Status |
+| Gate / Artifact | Measured Result | Budget / Target | Status |
 | :--- | :--- | :--- | :---: |
-| `lean/Bootstrap/` (Lean 4.37.1) | `12` Mathlib-free modules, `0` `sorry`/`admit`/`axiom` | `0` axioms / `0` `sorry` | PASS |
-| `K2` Lean 4 ↔ C17 differential parity | `1,200/1,200` (100.00%) bit-exact across `28` `BSW1` codes | `≥ 1,000` images | PASS |
-| `build/sigma0.wasm` (`Σ₀` TCB) | `27,582 B` raw / `14,813 B` gz (`env.memory` only, `7` exp) | `≤ 28,672 B` raw / `≤ 18.5 KiB` gz | PASS |
-| `build/bsv_check.wasm` | `7,508 B` raw / `4,113 B` gz | `≤ 8,192 B` raw / `≤ 4,608 B` gz | PASS |
-| `build/libbootstrap-core.wasm` (`B-ABI v1.0`) | `114,945 B` (`112.3 KiB`) raw / `56,693 B` deflate-raw (`15.7 KiB` headroom); `1` mem + `10` `"b".*` + `7` exp; `IMPORT+EXPORT=316 B` | `≤ 128 KiB` raw, `IMPORT+EXPORT < 380 B` | PASS |
-| `build/libbootstrap-p3.wasm` | `129,695 B` (`126.7 KiB`) raw / `63,771 B` deflate-raw | `≤ 128 KiB` raw | PASS |
-| `build/clu_core.wasm` | `9,239 B` raw / `4,971 B` gz (`15`-exp; `7`-exp slice `8,175 B`) | `≤ 10,240 B` raw / `≤ 6,144 B` gz | PASS |
-| `build/ns_9px.wasm` | `10,895 B` raw / `5,118 B` gz | `≤ 11,264 B` raw / `≤ 5,632 B` gz | PASS |
-| `build/bin/bootstrap` (stripped native CLI) | `318,024 B` (`310.6 KiB`) | `< 512,000 B` (`500 KiB`) | PASS |
-| `dist/bootstrap.html` (`repro-p4` locked) | `120,508 B` (`117.7 KiB`), `138.3 KiB` headroom; SHA-256 `6397baa09ac00d99...` | `≤ 256 KiB` (`262,144 B`) | PASS |
-| `web/hal_browser.js` / `web/rdc1_term.js` | `4,588 B` / `29,032 B` | `≤ 4,608 B` / `≤ 34,816 B` | PASS |
-| `P1` unit suite (`test_p1`, native + ASan/UBSan) | `234/234` pass · cold `B0..B6` `3.82 ms` · `P-Radix` fork `0.07 µs` | `< 5 ms` boot | PASS |
-| `K5` deterministic fuzz (ASan + UBSan) | `255,619/255,619` across `100,000` steps (`0` UB, `0` ABA, `0.068 µs` fork) | `10⁵` steps, `0` faults | PASS |
-| `P3` flagships (`test_p3_flagships` + `--demo all`) | `2,202/2,202` checks · `5/5` `F1..F5` in `34.8 ms` · `F3` `5.33×` · `bkc` `5.80×` | `F3 ≥ 3×`, `bkc ≥ 3.5×` | PASS |
-| `K4` / `K7` HTML audit & P4 cross-runtime parity | `6/6` HTML (`20 MiB` `BOE_BOMB` aborted) · `6/6` parity (`PCR[0..6]` bit-identical) | `0` CDNs/CBOR/IEEE CRC32 | PASS |
-| Live Chrome `file://` check (`dist/bootstrap.html`) | `crossOriginIsolated === false`, `0` net calls, `0` console errors, `70–104 ms` boot, `[1]..[5]` + `#boe=v1.AAAA` safe abort | `< 300 ms` boot, `0` net | PASS |
-| `P5` `K6` token density (`tests/test_k6_tokens.mjs`) | Cold mesh `jm=339 tok` (`4.76×`) / `s=294` (`5.48×`); fieldlab `jm=346` (`5.00×`) / `s=300` (`5.77×`); real `gemma_sp` cross-check `5.16×–5.87×`; deltas `22/23/28/57 tok`, native `F1=18` / `F5=12 tok`; prefix `sys=870 tok` (`785` `gemma_sp`, `805` `bkc`), `grammar=370`, `sys+gram=1,240` | `≥ 3.5×` ratio, `≤ 60` tok delta | PASS |
-| `P5` edge gates (`G1–G7` + hygiene, `edge/`) | `8/8` PASS · `byok_worker.js` `8,031 B` raw / `2,624 B` GNU `gzip -9c` (`2,614 B` Node zlib) · `oracle_client.mjs` `20,205 B` · `prefix_v1.json` `3,873 B` · C17↔JS BLAKE3 `12/12` · `4/4` strict CSP profiles | `byok ≤ 3,072 B` gz, `0` key/model leaks | PASS |
-| Live Cloud Run edge & `AQ.*` smoke test | Local loopback edge + `edge/Dockerfile` verified; external URL & live key test pending operator deploy | Operator-run deploy | READY |
+| **`P1` Trust root & `K2`** | `sigma0.wasm` `27,582 B` raw / `14,813 B` gz; `bsv_check.wasm` `7,508 B` raw / `4,113 B` gz; Lean 4 ↔ C17 **`1,200/1,200` (100.00%)**; cold `B0..B6` **`4.060 ms`** | `≤ 28,672 B` / `≤ 8,192 B`; `K2 = 100%`; `< 5 ms` | PASS (`5/5`) |
+| **`P2` `K3` & `K5`** | `clu_core.wasm` `9,239 B` raw / `4,971 B` gz; `ns_9px.wasm` `10,895 B` raw / `5,118 B` gz; `100,000`-step fuzz native & ASan+UBSan; `P-Radix` fork **`0.072 µs`** | `≤ 10,240 B` / `≤ 11,264 B`; `< 15 µs` | PASS (`3/3`) |
+| **`P3` `BK-IR` & `F1..F5`** | `libbootstrap-core.wasm` **`118,253 B`** raw (exact `B-ABI v1.0`); `libbootstrap-p3.wasm` **`130,995 B`** raw; CLI `281,160 B`; `--demo all` `5/5` | `≤ 131,072 B`; CLI `< 512,000 B` | PASS (`4/4`) |
+| **`P4` `K4`, `K7` & Parity** | `dist/bootstrap.html` **`128,541 B`** (`125.5 KiB`); `hal_browser.js` `4,593 B`; `rdc1_term.js` `34,220 B`; HTML `6/6` + Parity `6/6` | `≤ 262,144 B`; `≤ 4,608 B`; `≤ 34,816 B` | PASS (`12/12`) |
+| **`P5` `K6` & `G1–G7`** | `K6` ratios **`4.76×–5.77×`** offline (`5.16×–5.87×` real `gemma_sp`), deltas `12–57 tok`; `byok_worker.js` **`2,981 B`** GNU `gzip -9c` (`2,973 B` zlib); `G1–G7 + hygiene` `8/8` | `≥ 3.5×`; `≤ 60 tok`; `≤ 3,072 B`; `0` leaks | PASS (`8/8`) |
+| **`v0.2` Co-Design `V1–V8`** | Live WASM `C:/D:/P:`, 8q **0-out-tok** genesis + `256/256` matrix, schema-locked CEGAR **`4/4`** (`7–13 tok` patches), 3-way tournament, `GET /` + `/api/metrics` + `429` breaker, `dist/bootstrap-live.html` **`223,583 B`** (`38,561 B` headroom), `cli_live.mjs` `4/4` | `≤ 262,144 B`; zero `'unsafe-eval'`; `0` deprecated fields | PASS (`8/8`) |
+| **Determinism (`repro*`)** | `repro`, `repro-p2`, `repro-p3`, `repro-p4`, **`repro-v2`** all bit-identical across `SOURCE_DATE_EPOCH=0` rebuilds | 100% SHA-256 match | PASS (`5/5`) |
+| **Live Chrome Verification** | `http://127.0.0.1:<port>/`: `0` console errors, `0` external requests, `[6]`/`[7]`/`[8]` + custom `synth` updated `PCR[0..6]` & `BLN1` (`1→5`), `OFFLINE_SEED` honest, **`4,469` tok saved (`166.52×`)** | `0` errors; `0` external reqs | PASS |
+| **Cloud Run Live URL** | `edge/Dockerfile` + loopback `edge/server.mjs` verified; external Cloud Run deploy + live `AQ.*` key smoke test **pending operator deploy** | Secret Manager `GEMINI_API_KEY` | READY |
 
 ## Build & Verification Targets
 
-Deterministic dual-target builds run with `SOURCE_DATE_EPOCH=0` and `LC_ALL=C`:
-
-| Command | Scope |
+| Target | Purpose |
 | :--- | :--- |
-| `make check-p1` | `native` + `asan` + `wasm` + `lean` + `K1`, `K2`, `Σ₀` budget, hygiene |
-| `make check-p2` | `native-p2` + `asan-p2` + `wasm-p2` + `K3` ABI/size + `K5` `10⁵` fuzz |
-| `make check-p3` | `cli` + `native-p3` + `asan-p3` + `wasm-p3` + `F1..F5` offline gates |
-| `make check-p4` | `html` + `tests/test_p4_html.mjs` (`K4`/`K7`) + `tests/test_p4_parity.py` |
-| `make check-p5` | `tests/test_k6_tokens.mjs` (`K6`) + `tests/test_p5_edge_gates.mjs` (`G1–G7`) |
-| `make repro` / `repro-p2` / `repro-p3` / `repro-p4` | Bit-identical rebuild SHA-256 verification across phases |
-| `make check-all` | Sequential full suite (`check-p1`..`check-p5` + `repro`..`repro-p4`) |
+| `make check-p1` .. `make check-p5` | Lean 4, `K1`–`K7`, ASan+UBSan, `F1..F5`, parity, `edge/` `G1–G7` |
+| `make html` / `make html-live` | Build `dist/bootstrap.html` (`connect-src 'none'`) and `dist/bootstrap-live.html` |
+| `make check-v2` / `make repro-v2` | Run `V1–V8` co-design suite and deterministic live-quine SHA-256 rebuild check |
+| `make repro` / `repro-p2` / `repro-p3` / `repro-p4` | Bit-identical deterministic rebuild checks across P1–P4 |
+| `make check-all` | Sequential full-stack verification (`check-p1..p5`, `check-v2`, `repro*`) |
 
 ## Disclosure & Security Posture
 
-- **Original clean-room implementation:** All C17 core modules (`21` files under `src/`), `12` Lean 4 proof modules (`lean/Bootstrap/`), browser runtime (`web/`), and verification harnesses (`tests/`) are written clean-room for this repository with zero external credits or vendored runtime libraries.
-- **Honest provenance:** Every execution surface reports its exact synthesis source: `LOCAL_OFFLINE` (native/browser deterministic `LocalOracle`), `OFFLINE_SEED` (edge offline fallback seed), `CACHE_HIT` (deterministic LRU cache hit), or `LIVE_GEMINI` (verified live Gemini API response).
-- **Key isolation:** Restricted `AQ.*` / `GEMINI_API_KEY` credentials are read strictly from server environment variables (or Secret Manager) or an optional RAM-only BYOK Web Worker. They are never committed, logged, echoed into `PCR[0..6]`, or bundled into `dist/bootstrap.html`.
+- Clean-room original implementation (`21` C17 source files, `12` Mathlib-free Lean 4 modules, pure Node 20 / zero-CDN browser runtime). Zero external credits.
+- Restricted `AQ.*` API keys live strictly in server environment / Secret Manager or closure-scoped Web Worker RAM (`Uint8Array` zeroized on `wipe`) — never in browser storage, Git history, or HTML bundles.
+- Provenance badges (`LIVE_GEMINI`, `CACHE_HIT`, `OFFLINE_SEED`, `LOCAL_OFFLINE`) never fabricate live model responses.

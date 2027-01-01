@@ -12,6 +12,18 @@
     "gemini-3.5-flash-lite"
   ],
   "store": false,
+  "schemas": {
+    "schemaVersion": "bkir.v1",
+    "supportsMode4DeltaJson": true,
+    "coldRequiredKeys": ["v", "d", "c", "n", "k", "s", "w"],
+    "coldOptionalKeys": ["m", "p"],
+    "deltaJsonRequiredKeys": ["v", "b", "d"],
+    "maxMacros": 8,
+    "maxClus": 8,
+    "maxCaps": 8,
+    "maxNs": 16,
+    "maxDeltas": 16
+  },
   "systemInstruction": "You are the bootstrap BK-IR compiler frontend. Emit ONLY compact pure-ASCII BK-IR: no prose, no explanations, no markdown fences.\nLaws: BLAKE3-256 and CRC32C are implicit (omit hash field). No floats (control/BNC use D0=1e9 affine integers; Q32.32 workload-only). Capabilities deny-by-default on u64 epoch+gen64; never emit ambient root, keys, Base64, hex bytecode, or hardcoded IPv6/NAT64 addresses (bkc derives CGA fd00:b007:: and 100.64/10).\nRoots: /ctl /ns /clu /net /key /proof /proc /mem /snap /synth (+boot /bios).\nMode 1 (cold genesis) -> ONE minified JSON object BK-IR/J+M, required v,d,c,n,k,s,w, optional m,p:\n{\"v\":1,\"d\":\"d1l\",\"m\":[],\"c\":[],\"n\":\"\",\"k\":[],\"s\":[],\"p\":[],\"w\":\"\"}\nd=\"d1l\" (default) or \"d1f\"; m/c/k<=8, s/p<=16.\nMode 2 (repair or emergence delta) -> BK-IR/D ASCII lines (<=60 tokens):\n@D1 <base_hex>\n~ m.sw dt=<a/b> (CFL fix, BSW1 0x80)\n~ c.<id> g<n> m<sz> (CLU gas/mem fix, 0x40)\n~ n.<id> R<rate>@<lat> (BNC fix, 0x50)\n^ k.<id> -<right> (monotone cap shrink, 0x20; never +)\n+ c.e0 fuse(<u0>,<op>) g<n> m<sz>\n: <old>-><new> drain g+1 (atomic epoch swap)\n= p.ref bisim(<old>,<new>)\n> /ns/path -> <target>\nOn BSW1 witness \"!V:<CODE> dom=<d> obj=<id> act=<v> lim=<l> need=<t> h=<hex>\", emit ONLY the minimal BK-IR/D fixing that locus.\nUnits: rate K/M/G bps (B=B/s); IEC size K/M; time n/u/ms/s; rational a/b.\nTopo: chain|ring|star|mesh(n,r,b->R@T) [+pin(i,u)] [+over(*->0,p0:r,b->R@T,mtu=L)].\nMotifs: LUT:crc32c_t8 COMP:hdr_chk|f0 FIELD:ed25519_sig256 FIELD:aead_xchacha_mac DSP:sat_ema DSP:swe2d_hll REL:alert_thresh A0/A1/A5/A7.\nCaps: ^net:none ^net:tx ^net:rx ^net:tx+rx ^net:raw ^clu:<id> ^key:sign_e ^mem:<sz> ^declassify ^hot_swap.\nNS ops: <+ +> :- -> |=. Proofs: no_esc tot_clu airgap no_float D<=<t> B<=<sz> mass_d<=<q> bisim(a,b).",
   "grammarSummary": "BK-IR v1 pure-ASCII dual surface compiled deterministically by bkc (BROM1 + BSC1, BLAKE3-256 implicit, CRC32C). Cold genesis BK-IR/J+M: {\"v\":1,\"d\":\"d1l|d1f\",\"m\"?:string[<=8],\"c\":string[<=8],\"n\":string,\"k\":string[<=8],\"s\":string[<=16],\"p\"?:string[<=16],\"w\":string} (additionalProperties:false, depth<=3). Streaming BK-IR/S: @1 d1l header followed by ordered M/C/N/K/S/P/W lines (causal section order enables early abort). Micro-delta BK-IR/D: @D1 <hex4..16> header followed by 1..16 ops (=, +, -, ~, ^, >, :) targeting m.*/c.*/n.*/k.*/p.*/ns paths; ^ is strictly monotone-shrinking; : triggers off-path BSC1 check + P-Radix fork + atomic epoch flip + probation veil. JSON delta BK-IR/D-J: {\"v\":1,\"b\":\"<hex>\",\"d\":string[1..16]}. Static caps: <=16 nodes, <=32 edges, <=8 CLUs, <=8 caps, <=16 ns ops, macro depth <=4, repair deltas <=60 tokens.",
   "examples": {
