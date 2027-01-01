@@ -1,5 +1,5 @@
-# bootstrap v0.1 — Deterministic Dual-Target Build System (Phase P1)
-# Usage: make [native | asan | wasm | lean | check-p1 | repro | clean]
+# bootstrap v0.1 — Deterministic Dual-Target Build System (Phases P1 & P2)
+# Usage: make [native | asan | wasm | lean | check-p1 | repro | check-p2 | repro-p2 | clean]
 
 export SOURCE_DATE_EPOCH := 0
 export LC_ALL := C
@@ -93,7 +93,73 @@ SIGMA0_EXPORTS := -Wl,--export=oe_genesis_boot \
 BSV_SRCS    := src/vm/bsv_check.c
 BSV_EXPORTS := -Wl,--allow-undefined -Wl,--export=bsv_cert_check
 
-.PHONY: all native asan wasm lean check-p1 repro hygiene clean
+# Phase P2 source manifests (Core Nucleus + B-ABI v1.0)
+CORE_P2_SRCS := src/core/cap.c src/core/ns_9px.c src/core/bnc_fda.c
+VM_P2_SRCS   := src/vm/clu_core.c
+WASM_P2_SRCS := src/wasm/b_abi_exports.c
+
+P2_EXTRA_SRCS := $(CORE_P2_SRCS) $(VM_P2_SRCS) $(WASM_P2_SRCS)
+P2_SRCS       := $(CRYPTO_SRCS) $(CORE_P1_SRCS) $(CORE_P2_SRCS) \
+                 $(VM_P1_SRCS) $(VM_P2_SRCS) $(BIOS_RT_SRCS) $(BIOS_DEF_SRC) \
+                 $(WASM_P2_SRCS)
+P2_HDRS       := $(P1_HDRS) include/oe_clu.h include/oe_cap.h \
+                 include/oe_ns.h include/oe_net.h include/b_abi.h
+
+P2_EXTRA_NATIVE_OBJS := $(patsubst src/%.c,build/native/obj/%.o,$(P2_EXTRA_SRCS))
+P2_EXTRA_ASAN_OBJS   := $(patsubst src/%.c,build/asan/obj/%.o,$(P2_EXTRA_SRCS))
+P2_EXTRA_WASM_OBJS   := $(patsubst src/%.c,build/wasm/obj/%.o,$(P2_EXTRA_SRCS))
+
+P2_NATIVE_OBJS := $(NATIVE_OBJS) $(P2_EXTRA_NATIVE_OBJS)
+P2_ASAN_OBJS   := $(ASAN_OBJS) $(P2_EXTRA_ASAN_OBJS)
+P2_WASM_OBJS   := $(WASM_OBJS) $(P2_EXTRA_WASM_OBJS)
+
+# B-ABI v1.0 libbootstrap-core.wasm (strict: NO --allow-undefined, exact 7 exports)
+CORE_WASM_EXPORTS := -Wl,--export=oe_boot \
+                     -Wl,--export=oe_step \
+                     -Wl,--export=oe_ns_call \
+                     -Wl,--export=oe_ring_poll \
+                     -Wl,--export=oe_snap_export \
+                     -Wl,--export=oe_snap_import \
+                     -Wl,--export=oe_arena_ctl
+
+# Standalone clu_core.wasm size audit (caps: <= 10240 B raw / <= 6144 B gz)
+CLU_SRCS    := src/vm/clu_core.c
+CLU_EXPORTS := -Wl,--allow-undefined \
+               -Wl,--export=oe_clu_ctx_init \
+               -Wl,--export=oe_clu_verify \
+               -Wl,--export=oe_clu_verify_prog \
+               -Wl,--export=oe_clu_exec_unit \
+               -Wl,--export=oe_clu_dsp_step_q32 \
+               -Wl,--export=oe_clu_install_fused \
+               -Wl,--export=oe_clu_rollback_fused \
+               -Wl,--export=oe_clu_step \
+               -Wl,--export=oe_clu_run \
+               -Wl,--export=oe_clu_arena_alloc_slot \
+               -Wl,--export=oe_clu_arena_free_slot \
+               -Wl,--export=oe_clu_retire_arena \
+               -Wl,--export=oe_clu_ref_check \
+               -Wl,--export=oe_clu_wcet_ns \
+               -Wl,--export=oe_clu_cfl_check_q32
+
+# Standalone ns_9px.wasm size audit (caps: <= 11264 B raw / <= 5632 B gz)
+NS_SRCS    := src/core/ns_9px.c
+NS_EXPORTS := -Wl,--allow-undefined \
+              -Wl,--export=oe_ns_init \
+              -Wl,--export=oe_ns_bind_cap_hook \
+              -Wl,--export=oe_ns_bind_teleport \
+              -Wl,--export=oe_ns_unmount_bios \
+              -Wl,--export=oe_ns_register_provider \
+              -Wl,--export=oe_ns_clone \
+              -Wl,--export=oe_ns_notify \
+              -Wl,--export=oe_ns_path_valid \
+              -Wl,--export=oe_ns_frame_encode \
+              -Wl,--export=oe_ns_frame_decode \
+              -Wl,--export=oe_ns_stream_encode \
+              -Wl,--export=oe_ns_stream_decode \
+              -Wl,--export=oe_ns_dispatch
+
+.PHONY: all native asan wasm lean check-p1 repro hygiene \
+        native-p2 asan-p2 wasm-p2 check-p2 repro-p2 clean
 
 all: check-p1
 
@@ -151,6 +217,57 @@ repro: wasm
 
 check-p1: native asan wasm lean
 	$(PYTHON) tests/run_p1_gates.py --mode all
+
+# ── Phase P2: Core Nucleus, B-ABI v1.0, K3 Size/ABI & K5 10^5 Fuzz Gates ───
+$(P2_EXTRA_NATIVE_OBJS): build/native/obj/%.o: src/%.c $(P2_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(NATIVE_CFLAGS) -c $< -o $@
+
+build/native/test_p2_fuzz: $(P2_NATIVE_OBJS) tests/test_p2_fuzz.c $(P2_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) tests/test_p2_fuzz.c $(P2_NATIVE_OBJS) -o $@
+
+native-p2: build/native/test_p2_fuzz
+
+$(P2_EXTRA_ASAN_OBJS): build/asan/obj/%.o: src/%.c $(P2_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC_ASAN) $(ASAN_FLAGS) $(ASAN_FS_CFLAGS) -c $< -o $@
+
+build/asan/test_p2_fuzz: $(P2_ASAN_OBJS) tests/test_p2_fuzz.c $(P2_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC_ASAN) $(ASAN_FLAGS) -std=c17 -Iinclude $(ASAN_WARN_FLAGS) -D_POSIX_C_SOURCE=200809L tests/test_p2_fuzz.c $(P2_ASAN_OBJS) -o $@
+
+asan-p2: build/asan/test_p2_fuzz
+
+$(P2_EXTRA_WASM_OBJS): build/wasm/obj/%.o: src/%.c $(P2_HDRS)
+	@mkdir -p $(dir $@)
+	$(WASM_CC) $(WASM_CFLAGS) -c $< -o $@
+
+build/libbootstrap-core.wasm: $(P2_WASM_OBJS) $(P2_SRCS) $(P2_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(WASM_BIN_ENV) $(WASM_CC) $(WASM_LDFLAGS) \
+	  $(CORE_WASM_EXPORTS) $(P2_SRCS) -o $@
+	@ls -l $@
+
+build/clu_core.wasm: $(CLU_SRCS) $(P2_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(WASM_BIN_ENV) $(WASM_CC) $(WASM_LDFLAGS) \
+	  $(CLU_EXPORTS) $(CLU_SRCS) -o $@
+	@ls -l $@
+
+build/ns_9px.wasm: $(NS_SRCS) $(P2_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(WASM_BIN_ENV) $(WASM_CC) $(WASM_LDFLAGS) \
+	  $(NS_EXPORTS) $(NS_SRCS) -o $@
+	@ls -l $@
+
+wasm-p2: $(P2_WASM_OBJS) build/libbootstrap-core.wasm build/clu_core.wasm build/ns_9px.wasm
+
+repro-p2: wasm-p2
+	$(PYTHON) tests/run_p2_gates.py --mode repro
+
+check-p2: native-p2 asan-p2 wasm-p2
+	$(PYTHON) tests/run_p2_gates.py --mode all
 
 clean:
 	rm -rf build
