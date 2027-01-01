@@ -31,8 +31,10 @@
 #define BSV_E_GEN_EXHAUST      0x23u         /* Deterministic ABA-closure fault      */
 #define OE_REMOTE_LEASE_MS     500u          /* Max remote mutable cap lease TTL     */
 
-#define OE_CAP_SIGMA0_BYTES     24576u       /* <= 24 KiB Stage-0 TCB (target 18.5K) */
-#define OE_CAP_BSV_BYTES         4608u       /* <= 4.5 KiB bsv_cert_check wasm32 -Oz */
+#define OE_CAP_SIGMA0_BYTES     24576u       /* <= 24 KiB wire cap (18.5 KiB gz / 28 KiB raw) */
+#define OE_CAP_SIGMA0_RAW_BYTES 28672u       /* <= 28.0 KiB raw wasm32 -Oz (7 sections) */
+#define OE_CAP_BSV_BYTES         4608u       /* <= 4.5 KiB gzip-9 wire (<= 8 KiB raw) */
+#define OE_CAP_BSV_RAW_BYTES     8192u       /* <= 8.0 KiB raw wasm32 -Oz (7 sections) */
 #define OE_CAP_CLU_CORE_BYTES    8192u       /* <= 8 KiB CLU-Core (A0,A1,A5,A7+TBVM) */
 #define OE_CAP_CORE_WASM_BYTES 131072u       /* <= 128 KiB libbootstrap-core.wasm    */
 #define OE_CAP_HTML_BASE_BYTES 262144u       /* <= 256 KiB dist/bootstrap.html CI    */

@@ -15,7 +15,7 @@ Computing fractures one reality across mutually hostile layers: POSIX filesystem
 
 - **Micro-BIOS Genesis (`Θ_boot`) is the focal point.** Every machine — cold, forked, teleported, or synthesized at runtime — boots from Reset Vector `0` (`PC = 0`) through a 7-stage latch-enforced pipeline (`B0 → B6`) where cryptographic identity, IPv6 addressing, formal verification, programmable logic, Plan 9 namespaces, and Network Calculus crystallize in `< 300 ms`.
 - **Proof-Carrying Metamorphic Emergence.** Running machines mature and self-specialize (hot-swapping custom logic units, tightening network bounds, branching speculative worlds) exclusively through verified state-refinement transitions over one atomic branching primitive — zero downtime, zero unverified mutation.
-- **Zero Trust Outside `Σ₀`.** The LLM, HTTP edge, browser host, JS UI, decompressor, and `.boe` files hold **0% trust**. Instruction `0` blocks until `bsv_cert_check` (`≤ 4.5 KiB` WASM, mechanically aligned to Mathlib-free Lean 4) returns `BSV_OK (0)`.
+- **Zero Trust Outside `Σ₀`.** The LLM, HTTP edge, browser host, JS UI, decompressor, and `.boe` files hold **0% trust**. Instruction `0` blocks until `bsv_cert_check` (`≤ 4.5 KiB` gz / `≤ 8 KiB` raw WASM, mechanically aligned to Mathlib-free Lean 4) returns `BSV_OK (0)`.
 - **Offline-First, API-Plug-In-Last.** All core layers talk solely to a 2-method `SynthesisOracle` (`/synth/oracle`: `oracle_decide`, `oracle_emit_ir`). Phases P1–P4 build and pass 100% of verification offline against `LocalOracle`; Phase P5 drops in `GeminiOracle` (~150 LOC) with zero core code changes.
 
 ---
@@ -29,13 +29,13 @@ Every subsystem converges physically at `PC = 0`, where `Σ₀` executes an acyc
 │  BOE1 Container (64B Hdr + 64B SecTable + 64B BFTR | BLAKE3-256 + CRC32C)  │
 │   └─ BROM1 (64B-aligned, 8 acyclic sections: TBVM/CLU1/VBUS/NSMF/NETP/...) │
 └─────────────────────────────────┬──────────────────────────────────────────┘
-                                  ▼  PC = 0 (Immutable Σ₀ <= 24 KiB WASM -Oz)
+                                  ▼  PC = 0 (Immutable Σ₀ <= 18.5 KiB gz / <= 28 KiB raw)
   [B0 POST]       Validate OES1 slab; calibrate Spectre-safe T_clk & clu_wcet_ns
        │
   [B1 IDENTITY]   Seed S₀ → BLAKE3 KDF → RFC 8032 Ed25519 + X25519 → 128b CGA
        │          fd00:b007:0000:<enclave16>:<IID64>  (key IS network locator)
        │
-  [B2 PROOF GATE] bsv_cert_check (<= 4.5 KiB, Lean-aligned) verifies BSC1:
+  [B2 PROOF GATE] bsv_cert_check (<= 4.5 KiB gz / <= 8 KiB raw, Lean-aligned) verifies BSC1:
        │          Capabilities · CLU Gas/Taint · BNC-FDA D₀=10⁹ · Scalar CFL
        │          ── FAIL ──► Block PC=1; write 48B BSW1 zero-copy into OeEv64
        │                      ──► Route to GDG-1 Decision Graph / BK-IR/D Patch
@@ -52,7 +52,7 @@ Every subsystem converges physically at `PC = 0`, where `Σ₀` executes an acyc
        ▼
 ```
 
-- **`Σ₀` TCB Budget (`≤ 24 KiB` hard cap, `≤ 18.5 KiB` target `wasm32 -Oz`):** `bsv_cert_check` (`≤ 4.5 KiB`) + `BLAKE3-256` (`~3.1 KiB`) + standard RFC 8032 `Ed25519` verify (`~6.2 KiB`, private `SHA-512`, shared `fe25519` w/ `X25519`) + `CRC32C` (`~0.5 KiB`) + `TBVM-1` boot slice (`~1.6 KiB`) + glue (`~2.2 KiB`).
+- **`Σ₀` TCB Budget (`≤ 18.5 KiB` gz wire / `≤ 28 KiB` raw `wasm32 -Oz` hard cap):** `bsv_cert_check` (`≤ 4.5 KiB` gz / `≤ 8 KiB` raw) + `BLAKE3-256` (`~3.1 KiB`) + standard RFC 8032 `Ed25519` verify (`~6.2 KiB`, private `SHA-512`, shared `fe25519` w/ `X25519`) + `CRC32C` (`~0.5 KiB`) + `TBVM-1` boot slice (`~1.6 KiB`) + glue (`~2.2 KiB`).
 - **Acyclic Digest:** `BROM1` (`256 B` LE hdr `0x314D5242`) hashes `H_core = BLAKE3(hdr_core || sec_tbl[0..5] || sec[0..5])`, excluding `CERT`/`META`/`ESIG` — zero hash cycle with `BSC1` or `Ed25519`.
 - **Dual PCRs (`PCR[0..7]`):** `PCR[0..6]` extend across `B0..B6` and are **bit-identical** across browser WASM and native `x86_64`/`arm64` for identical `(BROM1, seed)`; `PCR[7]` attests host/taint (`T_clk`, `REPLAY`, `BYOK`, `CACHE_HIT`).
 - **4 Boot Modes (`BOE1` `EXHD`, `128 B`):** `COLD(0)` · `WARM_RESUME(1)` (re-verifies `BSC1`, checks anti-rollback `epoch`, ratchets DRBG, requires `HANDOFF_COMMIT lease_epoch+1`) · `CLONE_FORK(2)` (mints child key, strips `CAP_UNIQUE_LEASE`) · `REPLAY(3)` (kills external `/net`, zeroes `/synth`, stamps `PCR[7] = NO_SECRET_EGRESS`).
@@ -64,7 +64,7 @@ Every subsystem converges physically at `PC = 0`, where `Σ₀` executes an acyc
 ### 2.1 Operating Calculus (`B0`) & Two-Plane Lean 4 Spine (`Δ-PCC`)
 - **`B0` Semantics:** State `Ω = (M, N, K, L, Γ)` steps deterministically under **16 total 4-bit opcodes (`0x0..0xF`)**: `NOP, ALLOC, ATTEN, REVOKE, BIND, EVAL, FLOW, FORK, SNAP, SEAL, SWAP, JOIN, EXT, CALL, YIELD, FAULT`. Zero UB, zero ambient root, zero ambient wall-clock (`EVT_CLOCK` only). Violations transition deterministically to `FAULT(code, bsw1)`. Iconic reductions: attenuation = `ATTEN`; remote mount = `BIND` composing `(min,+)` curves `β_eff = β_loc ⊗ β_φ ⊗ β_rem`; child spawn = `SEAL ; FORK`; live teleport = `SNAP ; EXT(HANDOFF_COMMIT) ; FLOW ; FORK_dst ; REVOKE`. `B0` is the formal semantics and Lean model — `BK-IR` compiles straight into `BROM1` + `TBVM-1` + `BSC1` (no redundant binary `B0IR` wire pass).
 - **Plane A (`lean/Bootstrap/`, Mathlib-free Lean 4):** 12 modules (`Prelude, Fda128, OE, Cap, NS, TBVM1, CLU, NetCalc, Emerge, Cert, Checker, Witness`) proving `T1` capability monotonicity / escrow conservation (`D_max ≤ 3`), `T2` Plan 9 hermeticity (`ns_no_escape`, zero existence oracle, `M_LOCKED_SYSTEM` anti-shadowing), `T3` `TBVM-1`/`CLU-128` termination & taint soundness, `T4` `BNC-FDA` (`D₀ = 10⁹`) exact backlog/delay & NAT64 expansion soundness, and `T5` metamorphic emergence refinement (`live_emerge_sound`).
-- **Plane B (`bsv_cert_check`, `~495 LOC` C17, `≤ 4.5 KiB` WASM):** Verifies `BSC1` (`0x31435342`, `64 B` hdr + 6 sorted sections `MERKLE, CAP, NS, CLU, NET, EMERGE`) in `< 5 ms` with **0 Gemini tokens** on standard kernels. Includes a 20-line zero-division `oe_u256_t` RPN evaluator (`INV_SCALAR_INEQ = 0x80`, `≤ 16` ops, depth `8`) checking physical inequalities like shallow-water CFL `2·g·H_max·dt² ≤ dx²·10⁶` directly from raw parameters.
+- **Plane B (`bsv_cert_check`, `~495 LOC` C17, `≤ 4.5 KiB` gz / `≤ 8 KiB` raw WASM):** Verifies `BSC1` (`0x31435342`, `64 B` hdr + 6 sorted sections `MERKLE, CAP, NS, CLU, NET, EMERGE`) in `< 5 ms` with **0 Gemini tokens** on standard kernels. Includes a 20-line zero-division `oe_u256_t` RPN evaluator (`INV_SCALAR_INEQ = 0x80`, `≤ 16` ops, depth `8`) checking physical inequalities like shallow-water CFL `2·g·H_max·dt² ≤ dx²·10⁶` directly from raw parameters.
 - **Unified Witness (`BSW1 = 0x31575342`):** `48 B` core (`+ ≤ 48 B` aux, up to `4` failures batched per pass) drops zero-copy into `OeEv64.payload[48]` and formats into a `22–38` tok ASCII directive: `!V:<CODE> dom=<d> obj=<id> act=<v> lim=<b_lim> need=<t> h=<hex16>`.
 
 ### 2.2 Single Total VM (`TBVM-1`) & Custom Logic Unit (`CLU-128`)
@@ -155,8 +155,10 @@ Dual-compiled zero-warning on `clang 14` (`x86_64` & `wasm32 -nostdlib -Oz -std=
 #define BSV_E_GEN_EXHAUST      0x23u         /* Deterministic ABA-closure fault      */
 #define OE_REMOTE_LEASE_MS     500u          /* Max remote mutable cap lease TTL     */
 
-#define OE_CAP_SIGMA0_BYTES     24576u       /* <= 24 KiB Stage-0 TCB (target 18.5K) */
-#define OE_CAP_BSV_BYTES         4608u       /* <= 4.5 KiB bsv_cert_check wasm32 -Oz */
+#define OE_CAP_SIGMA0_BYTES     24576u       /* <= 24 KiB wire cap (18.5 KiB gz / 28 KiB raw) */
+#define OE_CAP_SIGMA0_RAW_BYTES 28672u       /* <= 28.0 KiB raw wasm32 -Oz (7 sections) */
+#define OE_CAP_BSV_BYTES         4608u       /* <= 4.5 KiB gzip-9 wire (<= 8 KiB raw) */
+#define OE_CAP_BSV_RAW_BYTES     8192u       /* <= 8.0 KiB raw wasm32 -Oz (7 sections) */
 #define OE_CAP_CLU_CORE_BYTES    8192u       /* <= 8 KiB CLU-Core (A0,A1,A5,A7+TBVM) */
 #define OE_CAP_CORE_WASM_BYTES 131072u       /* <= 128 KiB libbootstrap-core.wasm    */
 #define OE_CAP_HTML_BASE_BYTES 262144u       /* <= 256 KiB dist/bootstrap.html CI    */
@@ -327,7 +329,7 @@ bootstrap/
 ├── src/
 │   ├── crypto/{blake3,ed25519,crc32c,xchacha}.c # RFC 8032 Ed25519 (private sha512) + BLAKE3
 │   ├── core/{slab,cap,ns_9px,bnc_fda}.c         # OES1+P-Radix, CapSlot64, 9PX 10+1, BNC D₀=10⁹
-│   ├── vm/{tbvm1,clu_core,bsv_check}.c          # TBVM-1, CLU-Core (A0,A1,A5,A7), <=4.5 KiB BSV
+│   ├── vm/{tbvm1,clu_core,bsv_check}.c          # TBVM-1, CLU-Core (A0,A1,A5,A7), <=4.5 KiB gz BSV
 │   ├── bios/{genesis,boe1}.c                    # B0..B6 Θ_boot, BROM1, PCR[0..7], BOE1 64+64+64
 │   ├── synth/{bkc,gdg,oracle_local}.c           # BK-IR->BROM1, GDG-1, QSP emergence, LocalOracle
 │   ├── cli/{bcl1,main_native,hal_posix}.c       # BCL-1/BAST-1, native bin/bootstrap (<500 KiB)
@@ -343,7 +345,7 @@ bootstrap/
 
 | Phase | Modules Built | Mandatory Falsification & Exit Gates (CI Fails on Any Breach) |
 | :---: | :--- | :--- |
-| **P1 — Trust Root & Genesis** | `oe_abi.h` · `crypto/` · `slab.c` · `lean/Bootstrap/` + `bsv_check.c` · `tbvm1.c` · `genesis.c` · `boe1.c` | **`K1`** dual `clang` (`x86_64` + `wasm32 -Wpadded -Werror`, zero raw ptrs) · **`K2`** `≥ 1,000` differential Lean↔C17 `BSC1` images bit-exact · `Σ₀ ≤ 24 KiB` · `boot_count_on_fail == 0` · cold `B0..B6 < 5 ms`. |
+| **P1 — Trust Root & Genesis** | `oe_abi.h` · `crypto/` · `slab.c` · `lean/Bootstrap/` + `bsv_check.c` · `tbvm1.c` · `genesis.c` · `boe1.c` | **`K1`** dual `clang` (`x86_64` + `wasm32 -Wpadded -Werror`, zero raw ptrs) · **`K2`** `≥ 1,000` differential Lean↔C17 `BSC1` images bit-exact · `Σ₀ ≤ 18.5 KiB gz / ≤ 28 KiB raw` · `boot_count_on_fail == 0` · cold `B0..B6 < 5 ms`. |
 | **P2 — Kernel, `9PX` & `BNC`** | `clu_core.c` · `cap.c` · `ns_9px.c` · `bnc_fda.c` · `b_abi_exports.c` | **`K3`** `libbootstrap-core.wasm ≤ 128 KiB`, `1` non-shared `env.memory`, `10` imports, `7` exports, zero `__multi3`/`__udivti3`/`wasi_*` · **`K5`** `10⁵` ASan/UBSan fuzz steps (`0` UB, `0` ABA, `0` `wt_tlb` alias, `0` escalation) · `< 15 µs` `P-Radix` fork. |
 | **P3 — `BK-IR`, `GDG-1` & CLI** | `bkc.c` · `gdg.c` · `oracle_local.c` · `bcl1.c` · `main_native.c` | All 5 flagships pass offline via `LocalOracle`: **`F1`** CEGAR self-repair (`≤ 5 ms` reject) · **`F2`** 3-OE `10×` burst mesh (`Q_obs ≤ Q_max ∧ D_obs ≤ D_max`) · **`F3`** 0-drop fused CLU emergence (`≥ 3×` gas cut) · **`F4`** fork + `.boe` teleport · **`F5`** FieldLab `32×32` `Q32.32` shallow-water CFL + `FLOW_BYPASS_VEIL`. |
 | **P4 — Single-HTML Browser OE** | `hal_browser.js` · `rdc1_term.js` · `pack.mjs` | **`K4`** Headless Chromium `file://` boot: `crossOriginIsolated === false`, `0` net calls, `< 300 ms` prompt, `dist/bootstrap.html ≤ 256 KiB`, `32 KiB → 20 MiB` `#boe=` mid-stream `BOE_BOMB` abort, bit-identical `PCR[0..6]` vs native · **`K7`** zero CBOR/IEEE CRC32/`10.42.`/`localhost:*`/rogue roots. |
