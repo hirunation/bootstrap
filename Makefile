@@ -1,5 +1,5 @@
-# bootstrap v0.1 — Deterministic Dual-Target Build System (Phases P1, P2 & P3)
-# Usage: make [native | asan | wasm | lean | check-p1 | repro | check-p2 | repro-p2 | cli | check-p3 | repro-p3 | clean]
+# bootstrap v0.1 — Deterministic Dual-Target Build System (Phases P1, P2, P3 & P4)
+# Usage: make [native | asan | wasm | lean | check-p1 | repro | check-p2 | repro-p2 | cli | check-p3 | repro-p3 | html | check-p4 | repro-p4 | clean]
 
 export SOURCE_DATE_EPOCH := 0
 export LC_ALL := C
@@ -26,6 +26,13 @@ endif
 CC_ASAN ?= $(CC)
 LAKE    ?= /home/nahiru/.elan/bin/lake
 PYTHON  ?= python3
+
+NODE_DEFAULT := /home/nahiru/.nvm/versions/node/v20.16.0/bin/node
+ifeq ($(wildcard $(NODE_DEFAULT)),)
+  NODE ?= node
+else
+  NODE ?= $(NODE_DEFAULT)
+endif
 
 WARN_FLAGS := -std=c17 -Wall -Wextra -Werror -Wpedantic -Wpadded \
               -Wconversion -Wsign-conversion -fno-strict-aliasing
@@ -235,7 +242,8 @@ STRIP ?= strip
 
 .PHONY: all native asan wasm lean check-p1 repro hygiene \
         native-p2 asan-p2 wasm-p2 check-p2 repro-p2 \
-        cli native-p3 asan-p3 wasm-p3 check-p3 repro-p3 clean
+        cli native-p3 asan-p3 wasm-p3 check-p3 repro-p3 \
+        html check-p4 repro-p4 clean
 
 all: check-p1
 
@@ -398,6 +406,36 @@ repro-p3: wasm-p3
 
 check-p3: cli native-p3 asan-p3 wasm-p3
 	$(PYTHON) tests/run_p3_gates.py --mode all
+
+# ── Phase P4: Single-HTML Browser OE, K4/K7 Audit & Parity Gates ───────────
+WEB_SRCS := web/hal_browser.js web/rdc1_term.js web/rdc1_style.css \
+            web/template.html web/pack.mjs
+
+dist/bootstrap.html: build/libbootstrap-core.wasm $(WEB_SRCS) Makefile
+	@mkdir -p $(dir $@)
+	$(NODE) web/pack.mjs
+	@ls -l $@
+
+html: dist/bootstrap.html
+
+check-p4: html
+	$(NODE) tests/test_p4_html.mjs
+	$(PYTHON) tests/test_p4_parity.py
+
+repro-p4: build/libbootstrap-core.wasm $(WEB_SRCS) Makefile
+	@mkdir -p dist
+	@rm -f dist/bootstrap.html
+	@SOURCE_DATE_EPOCH=0 LC_ALL=C $(NODE) web/pack.mjs
+	@h1=$$(sha256sum dist/bootstrap.html | awk '{print $$1}'); \
+	 rm -f dist/bootstrap.html; \
+	 SOURCE_DATE_EPOCH=0 LC_ALL=C $(NODE) web/pack.mjs; \
+	 h2=$$(sha256sum dist/bootstrap.html | awk '{print $$1}'); \
+	 echo "repro-p4: run1=$$h1 run2=$$h2"; \
+	 if [ "$$h1" != "$$h2" ]; then \
+	   echo "[FAIL] repro-p4: dist/bootstrap.html SHA-256 mismatch!" >&2; \
+	   exit 1; \
+	 fi; \
+	 echo "[PASS] repro-p4: bit-identical dist/bootstrap.html (sha256=$$h1)"
 
 clean:
 	rm -rf build

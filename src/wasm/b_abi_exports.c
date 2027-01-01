@@ -1342,41 +1342,6 @@ int32_t oe_boot(uint32_t rom_off, uint32_t rom_len,
     g_snap_imp_len = 0u;
 
     uint8_t mode = (uint8_t)(mode_flags & B_MODE_MASK);
-    uint8_t *boe_ptr = NULL;
-    uint32_t eff_boe_len = 0u;
-
-    if (boe_len != 0u) {
-        boe_ptr = b_abi_arena_ptr(boe_off, boe_len);
-        if (boe_ptr == NULL) {
-            st->last_rc = B_EFAULT;
-            return B_EFAULT;
-        }
-        eff_boe_len = boe_len;
-    } else if (rom_len != 0u) {
-        uint8_t *rom_ptr = b_abi_arena_ptr(rom_off, rom_len);
-        if (rom_ptr == NULL) {
-            st->last_rc = B_EFAULT;
-            return B_EFAULT;
-        }
-        boe1_sec_in_t sec;
-        oe_memset(&sec, 0, sizeof(sec));
-        sec.data = rom_ptr;
-        sec.tag = OE_TAG_BRM1;
-        sec.len = rom_len;
-        sec.raw_len = rom_len;
-        sec.align_log2 = 6u;
-        int32_t wrc = boe1_write(g_snap_exp_buf, B_SNAP_MAX_BYTES,
-                                 &sec, 1u, 0u, 0u, NULL, &eff_boe_len);
-        if (wrc != OE_BIOS_OK) {
-            st->last_rc = wrc;
-            return wrc;
-        }
-        boe_ptr = g_snap_exp_buf;
-    } else {
-        st->last_rc = B_EINVAL;
-        return B_EINVAL;
-    }
-
     uint8_t seed32[32];
     oe_boot_opts_t opts;
     oe_memset(seed32, 0, sizeof(seed32));
@@ -1412,6 +1377,50 @@ int32_t oe_boot(uint32_t rom_off, uint32_t rom_len,
         if (win_clk != 0u) {
             t_clk_ns = win_clk;
         }
+    }
+
+    uint8_t *boe_ptr = NULL;
+    uint32_t eff_boe_len = 0u;
+    if (boe_len != 0u) {
+        boe_ptr = b_abi_arena_ptr(boe_off, boe_len);
+        if (boe_ptr == NULL) {
+            st->last_rc = B_EFAULT;
+            return B_EFAULT;
+        }
+        eff_boe_len = boe_len;
+    } else if (rom_len != 0u) {
+        uint8_t *rom_ptr = b_abi_arena_ptr(rom_off, rom_len);
+        if (rom_ptr == NULL) {
+            st->last_rc = B_EFAULT;
+            return B_EFAULT;
+        }
+        boe1_sec_in_t sec;
+        oe_memset(&sec, 0, sizeof(sec));
+        sec.data = rom_ptr;
+        sec.tag = OE_TAG_BRM1;
+        sec.len = rom_len;
+        sec.raw_len = rom_len;
+        sec.align_log2 = 6u;
+        int32_t wrc = boe1_write(g_snap_exp_buf, B_SNAP_MAX_BYTES,
+                                 &sec, 1u, 0u, 0u, NULL, &eff_boe_len);
+        if (wrc != OE_BIOS_OK) {
+            st->last_rc = wrc;
+            return wrc;
+        }
+        boe_ptr = g_snap_exp_buf;
+    } else {
+        uint32_t pf = OE_BROM_PF_ALLOW_WARM | OE_BROM_PF_ALLOW_FORK;
+        if ((mode_flags & B_MODE_F_NO_NET) != 0u) {
+            pf |= OE_BROM_PF_AIRGAP;
+        }
+        int32_t brc = oe_brom1_build_default(g_snap_exp_buf, B_SNAP_MAX_BYTES,
+                                             &eff_boe_len, seed32,
+                                             g_cfg_enclave16, pf, NULL);
+        if (brc != OE_BIOS_OK) {
+            st->last_rc = brc;
+            return brc;
+        }
+        boe_ptr = g_snap_exp_buf;
     }
     if ((mode_flags & B_MODE_F_NO_NET) != 0u) {
         host_caps &= ~OE_CAP_NET_OVERLAY;
