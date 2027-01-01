@@ -1,5 +1,5 @@
-# bootstrap v0.1 — Deterministic Dual-Target Build System (Phases P1 & P2)
-# Usage: make [native | asan | wasm | lean | check-p1 | repro | check-p2 | repro-p2 | clean]
+# bootstrap v0.1 — Deterministic Dual-Target Build System (Phases P1, P2 & P3)
+# Usage: make [native | asan | wasm | lean | check-p1 | repro | check-p2 | repro-p2 | cli | check-p3 | repro-p3 | clean]
 
 export SOURCE_DATE_EPOCH := 0
 export LC_ALL := C
@@ -158,8 +158,84 @@ NS_EXPORTS := -Wl,--allow-undefined \
               -Wl,--export=oe_ns_stream_decode \
               -Wl,--export=oe_ns_dispatch
 
+# Phase P3 source manifests (BK-IR compiler, GDG-1, LocalOracle, BCL-1, native CLI)
+P3_SYNTH_SRCS := src/synth/bkc.c src/synth/gdg.c src/synth/oracle_local.c
+P3_BCL_SRCS   := src/cli/bcl1.c
+P3_FS_SRCS    := $(P3_SYNTH_SRCS) $(P3_BCL_SRCS)
+P3_HOST_SRCS  := src/cli/hal_posix.c src/cli/main_native.c
+P3_SRCS       := $(P2_SRCS) $(P3_FS_SRCS)
+P3_HDRS       := $(P2_HDRS) include/oe_bkc.h include/oe_gdg.h \
+                 include/oe_oracle.h include/oe_bcl.h
+
+P3_FS_NATIVE_OBJS := $(patsubst src/%.c,build/native/obj/%.o,$(P3_FS_SRCS))
+P3_FS_ASAN_OBJS   := $(patsubst src/%.c,build/asan/obj/%.o,$(P3_FS_SRCS))
+P3_FS_WASM_OBJS   := $(patsubst src/%.c,build/wasm/obj/%.o,$(P3_FS_SRCS))
+P3_HOST_OBJS      := $(patsubst src/%.c,build/host/obj/%.o,$(P3_HOST_SRCS))
+
+P3_NATIVE_OBJS := $(P2_NATIVE_OBJS) $(P3_FS_NATIVE_OBJS)
+P3_ASAN_OBJS   := $(P2_ASAN_OBJS) $(P3_FS_ASAN_OBJS)
+P3_WASM_OBJS   := $(P2_WASM_OBJS) $(P3_FS_WASM_OBJS)
+
+# Full P1+P2+P3 linked WASM audit (strict: NO --allow-undefined, cap <= 131,072 B raw)
+P3_WASM_EXPORTS := $(CORE_WASM_EXPORTS) \
+                   -Wl,--export=oe_bkc_init \
+                   -Wl,--export=oe_bkc_parse \
+                   -Wl,--export=oe_bkc_emit_brom \
+                   -Wl,--export=oe_bkc_compile \
+                   -Wl,--export=oe_bkc_compile_faulted \
+                   -Wl,--export=oe_bkc_apply_delta \
+                   -Wl,--export=oe_bkc_apply_delta_ex \
+                   -Wl,--export=oe_bkc_build_a7_fused \
+                   -Wl,--export=oe_bkc_wrap_boe1 \
+                   -Wl,--export=oe_bkc_encode_summary \
+                   -Wl,--export=oe_bkc_decompile \
+                   -Wl,--export=oe_bkc_estimate_tokens \
+                   -Wl,--export=oe_gdg_init \
+                   -Wl,--export=oe_gdg_bind_oracle \
+                   -Wl,--export=oe_gdg_oracle_decide \
+                   -Wl,--export=oe_gdg_oracle_emit_ir \
+                   -Wl,--export=oe_gdg_cegar_run \
+                   -Wl,--export=oe_gdg_emerge_swap \
+                   -Wl,--export=oe_gdg_set_flow_bypass \
+                   -Wl,--export=oe_gdg_egress_allowed \
+                   -Wl,--export=oe_gdg_probation_tick \
+                   -Wl,--export=oe_gdg_rollback_exact \
+                   -Wl,--export=oe_bln1_log_init \
+                   -Wl,--export=oe_bln1_append \
+                   -Wl,--export=oe_bln1_verify_rec \
+                   -Wl,--export=oe_bln1_log_verify \
+                   -Wl,--export=oe_bln1_export \
+                   -Wl,--export=oe_bln1_verify_chain \
+                   -Wl,--export=oracle_decide \
+                   -Wl,--export=oracle_emit_ir \
+                   -Wl,--export=oe_local_oracle_vtable \
+                   -Wl,--export=oe_local_oracle_get \
+                   -Wl,--export=oe_local_oracle_emit_ex \
+                   -Wl,--export=oe_oracle_estimate_tokens \
+                   -Wl,--export=oe_flagship_emit_ev64 \
+                   -Wl,--export=oe_fieldlab_cfl_ok \
+                   -Wl,--export=oe_fieldlab_init \
+                   -Wl,--export=oe_fieldlab_step \
+                   -Wl,--export=oe_fieldlab_run \
+                   -Wl,--export=oe_fieldlab_export_fb \
+                   -Wl,--export=oe_flagship_run_f1 \
+                   -Wl,--export=oe_flagship_run_f2 \
+                   -Wl,--export=oe_flagship_run_f3 \
+                   -Wl,--export=oe_flagship_run_f4 \
+                   -Wl,--export=oe_flagship_run_f5 \
+                   -Wl,--export=oe_flagship_run_all \
+                   -Wl,--export=oe_bcl_parse \
+                   -Wl,--export=oe_bcl_format_prompt \
+                   -Wl,--export=oe_bcl_verb_name \
+                   -Wl,--export=oe_bcl_alias_name \
+                   -Wl,--export=oe_bcl_err_name \
+                   -Wl,--export=oe_bcl_help_text
+
+STRIP ?= strip
+
 .PHONY: all native asan wasm lean check-p1 repro hygiene \
-        native-p2 asan-p2 wasm-p2 check-p2 repro-p2 clean
+        native-p2 asan-p2 wasm-p2 check-p2 repro-p2 \
+        cli native-p3 asan-p3 wasm-p3 check-p3 repro-p3 clean
 
 all: check-p1
 
@@ -223,9 +299,9 @@ $(P2_EXTRA_NATIVE_OBJS): build/native/obj/%.o: src/%.c $(P2_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(NATIVE_CFLAGS) -c $< -o $@
 
-build/native/test_p2_fuzz: $(P2_NATIVE_OBJS) tests/test_p2_fuzz.c $(P2_HDRS)
+build/native/test_p2_fuzz: $(P3_NATIVE_OBJS) tests/test_p2_fuzz.c $(P3_HDRS)
 	@mkdir -p $(dir $@)
-	$(CC) $(HOST_CFLAGS) tests/test_p2_fuzz.c $(P2_NATIVE_OBJS) -o $@
+	$(CC) $(HOST_CFLAGS) tests/test_p2_fuzz.c $(P3_NATIVE_OBJS) -o $@
 
 native-p2: build/native/test_p2_fuzz
 
@@ -233,9 +309,9 @@ $(P2_EXTRA_ASAN_OBJS): build/asan/obj/%.o: src/%.c $(P2_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC_ASAN) $(ASAN_FLAGS) $(ASAN_FS_CFLAGS) -c $< -o $@
 
-build/asan/test_p2_fuzz: $(P2_ASAN_OBJS) tests/test_p2_fuzz.c $(P2_HDRS)
+build/asan/test_p2_fuzz: $(P3_ASAN_OBJS) tests/test_p2_fuzz.c $(P3_HDRS)
 	@mkdir -p $(dir $@)
-	$(CC_ASAN) $(ASAN_FLAGS) -std=c17 -Iinclude $(ASAN_WARN_FLAGS) -D_POSIX_C_SOURCE=200809L tests/test_p2_fuzz.c $(P2_ASAN_OBJS) -o $@
+	$(CC_ASAN) $(ASAN_FLAGS) -std=c17 -Iinclude $(ASAN_WARN_FLAGS) -D_POSIX_C_SOURCE=200809L tests/test_p2_fuzz.c $(P3_ASAN_OBJS) -o $@
 
 asan-p2: build/asan/test_p2_fuzz
 
@@ -243,10 +319,10 @@ $(P2_EXTRA_WASM_OBJS): build/wasm/obj/%.o: src/%.c $(P2_HDRS)
 	@mkdir -p $(dir $@)
 	$(WASM_CC) $(WASM_CFLAGS) -c $< -o $@
 
-build/libbootstrap-core.wasm: $(P2_WASM_OBJS) $(P2_SRCS) $(P2_HDRS) Makefile
+build/libbootstrap-core.wasm: $(P3_WASM_OBJS) $(P3_SRCS) $(P3_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(WASM_BIN_ENV) $(WASM_CC) $(WASM_LDFLAGS) \
-	  $(CORE_WASM_EXPORTS) $(P2_SRCS) -o $@
+	  $(CORE_WASM_EXPORTS) $(P3_SRCS) -o $@
 	@ls -l $@
 
 build/clu_core.wasm: $(CLU_SRCS) $(P2_HDRS) Makefile
@@ -268,6 +344,60 @@ repro-p2: wasm-p2
 
 check-p2: native-p2 asan-p2 wasm-p2
 	$(PYTHON) tests/run_p2_gates.py --mode all
+
+# ── Phase P3: BK-IR, GDG-1, LocalOracle, BCL-1, Native CLI & F1..F5 Gates ──
+# Hosted CLI objects live under build/host/obj/ so P1/P2 freestanding nm audits
+# over build/native/obj/ remain 100% pure zero-libc.
+$(P3_FS_NATIVE_OBJS): build/native/obj/%.o: src/%.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(NATIVE_CFLAGS) -c $< -o $@
+
+$(P3_FS_ASAN_OBJS): build/asan/obj/%.o: src/%.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC_ASAN) $(ASAN_FLAGS) $(ASAN_FS_CFLAGS) -c $< -o $@
+
+$(P3_FS_WASM_OBJS): build/wasm/obj/%.o: src/%.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(WASM_CC) $(WASM_CFLAGS) -c $< -o $@
+
+$(P3_HOST_OBJS): build/host/obj/%.o: src/%.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+build/bin/bootstrap: $(P2_NATIVE_OBJS) $(P3_FS_NATIVE_OBJS) $(P3_HOST_OBJS) $(P3_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(P2_NATIVE_OBJS) $(P3_FS_NATIVE_OBJS) $(P3_HOST_OBJS) -o $@.unstripped
+	$(STRIP) -s -o $@ $@.unstripped
+	@rm -f $@.unstripped
+	@ls -l $@
+
+cli: build/bin/bootstrap
+
+build/native/test_p3_flagships: $(P3_NATIVE_OBJS) tests/test_p3_flagships.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) tests/test_p3_flagships.c $(P3_NATIVE_OBJS) -o $@
+
+native-p3: build/bin/bootstrap build/native/test_p3_flagships
+
+build/asan/test_p3_flagships: $(P3_ASAN_OBJS) tests/test_p3_flagships.c $(P3_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC_ASAN) $(ASAN_FLAGS) -std=c17 -Iinclude $(ASAN_WARN_FLAGS) -D_POSIX_C_SOURCE=200809L tests/test_p3_flagships.c $(P3_ASAN_OBJS) -o $@
+
+asan-p3: build/asan/test_p3_flagships
+
+build/libbootstrap-p3.wasm: $(P3_WASM_OBJS) $(P3_SRCS) $(P3_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(WASM_BIN_ENV) $(WASM_CC) $(WASM_LDFLAGS) \
+	  $(P3_WASM_EXPORTS) $(P3_SRCS) -o $@
+	@ls -l $@
+
+wasm-p3: $(P3_WASM_OBJS) build/libbootstrap-core.wasm build/libbootstrap-p3.wasm
+
+repro-p3: wasm-p3
+	$(PYTHON) tests/run_p3_gates.py --mode repro
+
+check-p3: cli native-p3 asan-p3 wasm-p3
+	$(PYTHON) tests/run_p3_gates.py --mode all
 
 clean:
 	rm -rf build

@@ -1,24 +1,34 @@
 /*
  * bootstrap v0.1 — B-ABI v1.0 Collapsed WASM Host/Guest Export Layer
  * Exact 1 non-shared env.memory + 10 "b".* host imports + 7 guest exports
+ * Wired to real P3 freestanding engines: BCL-1, BK-IR, GDG-1, LocalOracle
  * Zero heap · zero libc · zero float · zero __int128 · zero raw slab pointers
- * All large state (oe_slab_t, oe_ns_t, oe_cap_table_t, snap bufs) in .bss
+ * All large state (oe_slab_t, oe_flagship_ws_t, snap bufs) strictly in .bss
  */
 #include "b_abi.h"
+#include "oe_bcl.h"
 #include "oe_bios.h"
+#include "oe_bkc.h"
 #include "oe_cap.h"
 #include "oe_clu.h"
 #include "oe_crypto.h"
+#include "oe_gdg.h"
 #include "oe_net.h"
 #include "oe_ns.h"
+#include "oe_oracle.h"
 #include "oe_slab.h"
 #include "oe_vm.h"
 
 /* ── Static Configuration & Sizing Bounds (0 B in .wasm file) ─────────────── */
-#define B_SNAP_MAX_BYTES         65536u
-#define B_SNAP_CERT_MAX          16384u
+#define B_SNAP_MAX_BYTES         32768u
+#define B_SNAP_CERT_MAX          4096u
 #define B_STEP_MAX_BUDGET        4096u
 #define B_NS_SNAP_BYTES          64u
+#define B_CONS_CAP               8192u
+#define B_ORACLE_BUF_CAP         256u
+#define B_BKC_SCRATCH_CAP        4096u
+#define B_CMD_MAX_BYTES          OE_BCL_MAX_LINE
+#define B_FIELD_MAX_STEPS        64u
 #define B_NET_SNAP_BYTES         (sizeof(oe_bnc_shaper_t) + sizeof(oe_bnc_metrics_t))
 #define B_APAG_META_BYTES        (sizeof(oe_boot_report_t) + sizeof(oe_machine_t))
 #define B_APAG_RING_BYTES        (OE_SLAB_PAGE_BYTES * 2u)
@@ -52,6 +62,33 @@ static boe1_parsed_t           g_snap_parsed;
 static oe_boot_report_t        g_tmp_rep;
 static bsw1_core_t             g_tmp_wits[4];
 
+/* P3 freestanding runtime state (/ctl/cmd, /ctl/cons, /proof/lineage, /mem/fb, /synth/oracle) */
+static oe_flagship_ws_t        g_ws;
+static oe_bast1_t              g_bast;
+static oe_bkc_ctx_t            g_bkc;
+static oe_gdg_ctx_t            g_gdg;
+static oe_bln1_log_t           g_bln_log;
+static oe_f1_report_t          g_f1;
+static oe_f2_report_t          g_f2;
+static oe_f3_report_t          g_f3;
+static oe_f4_report_t          g_f4;
+static oe_f5_report_t          g_f5;
+static uint8_t                 g_cons_buf[B_CONS_CAP];
+static uint8_t                 g_oracle_buf[B_ORACLE_BUF_CAP];
+static uint8_t                 g_bkc_out[B_BKC_SCRATCH_CAP];
+static uint8_t                 g_ir_out[OE_ORACLE_MAX_BKIR_BYTES];
+static char                    g_cmd_buf[B_CMD_MAX_BYTES];
+static char                    g_wit_dsl[OE_GDG_WIT_BUF_CAP];
+static oe_ctx_digest_t         g_or_ctx;
+static oe_decision_out_t       g_or_dec;
+static oe_bkc_err_t            g_bkc_err;
+static bsw1_core_t             g_bkc_wit;
+
+static uint32_t                g_cons_len;
+static uint32_t                g_oracle_len;
+static uint32_t                g_or_ir_len;
+static uint32_t                g_or_ir_tok;
+static int32_t                 g_or_last_rc;
 static uint32_t                g_snap_exp_len;
 static uint32_t                g_snap_imp_len;
 static uint32_t                g_boot_cert_len;
@@ -63,6 +100,7 @@ static uint16_t                g_cfg_enclave16;
 static uint8_t                 g_cfg_inited;
 static uint8_t                 g_booted;
 static uint8_t                 g_host_caps_custom;
+static uint8_t                 g_flab_ready;
 
 /* ── Native Host Hook Table (unused on pure wasm32 module "b" builds) ─────── */
 #if !defined(__wasm__) || defined(B_ABI_NATIVE_HOST_TABLE)
@@ -246,6 +284,136 @@ static b_cqe_t *b_cq_slot(uint32_t idx) {
                                ((idx & B_ABI_RING_MASK) * 64u));
 }
 
+/* ── Minimal Freestanding ASCII / Hex / Decimal Buffer Helpers ────────────── */
+typedef struct {
+    uint8_t *buf;
+    uint32_t cap;
+    uint32_t len;
+} b_fmt_t;
+
+static void b_putc(b_fmt_t *f, uint8_t c) {
+    if (f->len < f->cap) {
+        f->buf[f->len++] = c;
+    }
+}
+
+static void b_puts(b_fmt_t *f, const char *s) {
+    if (s == NULL) {
+        return;
+    }
+    while (*s != '\0' && f->len < f->cap) {
+        f->buf[f->len++] = (uint8_t)*s++;
+    }
+}
+
+static void b_putn(b_fmt_t *f, const char *s, uint32_t n) {
+    for (uint32_t i = 0u; i < n && f->len < f->cap; i++) {
+        f->buf[f->len++] = (uint8_t)s[i];
+    }
+}
+
+static void b_put_u64(b_fmt_t *f, uint64_t v) {
+    uint8_t tmp[24];
+    uint32_t n = 0u;
+    if (v == 0u) {
+        b_putc(f, (uint8_t)'0');
+        return;
+    }
+    while (v != 0u) {
+        tmp[n++] = (uint8_t)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (n != 0u) {
+        b_putc(f, tmp[--n]);
+    }
+}
+
+static void b_put_i64(b_fmt_t *f, int64_t v) {
+    if (v < 0) {
+        b_putc(f, (uint8_t)'-');
+        b_put_u64(f, (uint64_t)(-(v + 1)) + 1u);
+        return;
+    }
+    b_put_u64(f, (uint64_t)v);
+}
+
+static void b_put_hex(b_fmt_t *f, const uint8_t *src, uint32_t n) {
+    static const char k_h[17] = "0123456789abcdef";
+    for (uint32_t i = 0u; i < n; i++) {
+        b_putc(f, (uint8_t)k_h[(src[i] >> 4) & 0x0Fu]);
+        b_putc(f, (uint8_t)k_h[src[i] & 0x0Fu]);
+    }
+}
+
+static bool b_eq_lit(const char *s, uint32_t len, const char *lit) {
+    uint32_t i = 0u;
+    while (i < len && lit[i] != '\0') {
+        char a = s[i];
+        char b = lit[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a + ('a' - 'A'));
+        }
+        if (a != b) {
+            return false;
+        }
+        i++;
+    }
+    return (i == len && lit[i] == '\0');
+}
+
+static bool b_starts_lit(const char *s, uint32_t len, const char *lit) {
+    uint32_t i = 0u;
+    while (lit[i] != '\0') {
+        if (i >= len) {
+            return false;
+        }
+        char a = s[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a + ('a' - 'A'));
+        }
+        if (a != lit[i]) {
+            return false;
+        }
+        i++;
+    }
+    return true;
+}
+
+static bool b_arg_eq(const oe_bast1_t *ast, uint16_t idx, const char *lit) {
+    if (idx >= ast->hdr.arg_count) {
+        return false;
+    }
+    const oe_bcl_arg_t *a = &ast->args[idx];
+    if ((uint32_t)a->off + (uint32_t)a->len > (uint32_t)ast->hdr.src_len) {
+        return false;
+    }
+    return b_eq_lit(ast->src + a->off, a->len, lit);
+}
+
+static bool b_arg_u32(const oe_bast1_t *ast, uint16_t idx, uint32_t *out) {
+    if (idx >= ast->hdr.arg_count) {
+        return false;
+    }
+    const oe_bcl_arg_t *a = &ast->args[idx];
+    if (a->len == 0u || (uint32_t)a->off + (uint32_t)a->len > (uint32_t)ast->hdr.src_len) {
+        return false;
+    }
+    uint32_t v = 0u;
+    for (uint16_t i = 0u; i < a->len; i++) {
+        char c = ast->src[a->off + i];
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        uint32_t d = (uint32_t)(c - '0');
+        if (v > (UINT32_MAX - d) / 10u) {
+            return false;
+        }
+        v = v * 10u + d;
+    }
+    *out = v;
+    return true;
+}
+
 static void b_ensure_cfg(void) {
     if (g_cfg_inited != 0u) {
         return;
@@ -287,7 +455,481 @@ static void b_ring_init(uint64_t host_caps) {
     rh->guest_features = 0u;
 }
 
-/* ── Lightweight 9PX Capability Hook & Synthetic Providers ────────────────── */
+/* ── /synth/oracle Status Formatting & Console Helpers ────────────────────── */
+static void b_oracle_refresh_buf(void) {
+    b_fmt_t f = { g_oracle_buf, B_ORACLE_BUF_CAP, 0u };
+    b_puts(&f, "prov=LOCAL_OFFLINE decide=");
+    b_put_u64(&f, g_gdg.decide_calls);
+    b_puts(&f, " emit=");
+    b_put_u64(&f, g_gdg.emit_calls);
+    b_puts(&f, " choice=");
+    b_put_u64(&f, g_or_dec.choice_idx);
+    b_puts(&f, " prob_ppm=");
+    b_put_u64(&f, g_or_dec.prob_ppm);
+    b_puts(&f, " score_milli=");
+    b_put_i64(&f, g_or_dec.score_milli);
+    b_puts(&f, " ir_bytes=");
+    b_put_u64(&f, g_or_ir_len);
+    b_puts(&f, " ir_tok=");
+    b_put_u64(&f, g_or_ir_tok);
+    b_puts(&f, " escrow=");
+    b_put_u64(&f, b_report()->escrow_quota);
+    b_puts(&f, " rc=");
+    b_put_i64(&f, g_or_last_rc);
+    b_putc(&f, (uint8_t)'\n');
+    g_oracle_len = f.len;
+}
+
+static void b_cons_begin_append(b_fmt_t *f) {
+    if (g_cons_len > (B_CONS_CAP - 1024u)) {
+        g_cons_len = 0u;
+    }
+    f->buf = g_cons_buf;
+    f->cap = B_CONS_CAP;
+    f->len = g_cons_len;
+}
+
+static void b_fmt_boot_summary(b_fmt_t *f, bool as_json) {
+    const oe_boot_report_t *rep = b_report();
+    if (as_json) {
+        b_puts(f, "{\"prov\":\"LOCAL_OFFLINE\",\"status\":");
+        b_put_i64(f, rep->status);
+        b_puts(f, ",\"boot_count\":");
+        b_put_u64(f, rep->boot_count);
+        b_puts(f, ",\"mode\":");
+        b_put_u64(f, rep->boot_mode);
+        b_puts(f, ",\"enclave16\":");
+        b_put_u64(f, rep->enclave16);
+        b_puts(f, ",\"bios_unmounted\":");
+        b_put_u64(f, rep->bios_unmounted);
+        b_puts(f, ",\"eff_caps\":");
+        b_put_u64(f, rep->eff_caps);
+        b_puts(f, ",\"escrow\":");
+        b_put_u64(f, rep->escrow_quota);
+        b_puts(f, ",\"pcr0\":\"");
+        b_put_hex(f, rep->pcr[0], 32u);
+        b_puts(f, "\",\"pcr_chain\":\"");
+        b_put_hex(f, rep->pcr_chain, 32u);
+        b_puts(f, "\",\"root_id\":\"");
+        b_put_hex(f, rep->root_id, 32u);
+        b_puts(f, "\"}\n");
+    } else {
+        b_puts(f, "boot ok prov=LOCAL_OFFLINE count=");
+        b_put_u64(f, rep->boot_count);
+        b_puts(f, " bios_unmounted=");
+        b_put_u64(f, rep->bios_unmounted);
+        b_puts(f, " pcr0=");
+        b_put_hex(f, rep->pcr[0], 8u);
+        b_puts(f, " chain=");
+        b_put_hex(f, rep->pcr_chain, 8u);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_fmt_f1(b_fmt_t *f, bool as_json, int32_t rc) {
+    if (as_json) {
+        b_puts(f, "{\"demo\":\"f1\",\"prov\":\"LOCAL_OFFLINE\",\"rc\":");
+        b_put_i64(f, rc);
+        b_puts(f, ",\"mask\":");
+        b_put_u64(f, g_f1.dbs1.ac_pass_mask);
+        b_puts(f, ",\"boot_on_fail\":");
+        b_put_u64(f, g_f1.boot_count_on_fail);
+        b_puts(f, ",\"patch_tok\":");
+        b_put_u64(f, g_f1.patch_est_tokens);
+        b_puts(f, ",\"reject_rc\":");
+        b_put_u64(f, g_f1.reject_rc);
+        b_puts(f, ",\"repair_rc\":");
+        b_put_u64(f, g_f1.repaired_check_rc);
+        b_puts(f, "}\n");
+    } else {
+        b_puts(f, "F1 CEGAR ");
+        b_puts(f, (rc == 0) ? "PASS" : "FAIL");
+        b_puts(f, " prov=LOCAL_OFFLINE mask=");
+        b_put_u64(f, g_f1.dbs1.ac_pass_mask);
+        b_puts(f, " boot_on_fail=");
+        b_put_u64(f, g_f1.boot_count_on_fail);
+        b_puts(f, " patch_tok=");
+        b_put_u64(f, g_f1.patch_est_tokens);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_fmt_f2(b_fmt_t *f, bool as_json, int32_t rc) {
+    if (as_json) {
+        b_puts(f, "{\"demo\":\"f2\",\"prov\":\"LOCAL_OFFLINE\",\"rc\":");
+        b_put_i64(f, rc);
+        b_puts(f, ",\"mask\":");
+        b_put_u64(f, g_f2.dbs1.ac_pass_mask);
+        b_puts(f, ",\"nodes\":");
+        b_put_u64(f, g_f2.node_count);
+        b_puts(f, ",\"ctrl_delivered\":");
+        b_put_u64(f, g_f2.ctrl_frames_delivered);
+        b_puts(f, ",\"ctrl_dropped\":");
+        b_put_u64(f, g_f2.ctrl_frames_dropped);
+        b_puts(f, ",\"policed\":");
+        b_put_u64(f, g_f2.excess_policed);
+        b_puts(f, "}\n");
+    } else {
+        b_puts(f, "F2 MESH ");
+        b_puts(f, (rc == 0) ? "PASS" : "FAIL");
+        b_puts(f, " prov=LOCAL_OFFLINE mask=");
+        b_put_u64(f, g_f2.dbs1.ac_pass_mask);
+        b_puts(f, " ctrl=");
+        b_put_u64(f, g_f2.ctrl_frames_delivered);
+        b_puts(f, "/");
+        b_put_u64(f, g_f2.ctrl_frames_dropped);
+        b_puts(f, " policed=");
+        b_put_u64(f, g_f2.excess_policed);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_fmt_f3(b_fmt_t *f, bool as_json, int32_t rc) {
+    if (as_json) {
+        b_puts(f, "{\"demo\":\"f3\",\"prov\":\"LOCAL_OFFLINE\",\"rc\":");
+        b_put_i64(f, rc);
+        b_puts(f, ",\"mask\":");
+        b_put_u64(f, g_f3.dbs1.ac_pass_mask);
+        b_puts(f, ",\"gas_before\":");
+        b_put_u64(f, g_f3.gas_before);
+        b_puts(f, ",\"gas_after\":");
+        b_put_u64(f, g_f3.gas_after);
+        b_puts(f, ",\"speedup_x100\":");
+        b_put_u64(f, g_f3.speedup_x100);
+        b_puts(f, ",\"dropped\":");
+        b_put_u64(f, g_f3.dropped_frames);
+        b_puts(f, ",\"bln1_count\":");
+        b_put_u64(f, g_bln_log.count);
+        b_puts(f, "}\n");
+    } else {
+        b_puts(f, "F3 EMERGE ");
+        b_puts(f, (rc == 0) ? "PASS" : "FAIL");
+        b_puts(f, " prov=LOCAL_OFFLINE gas=");
+        b_put_u64(f, g_f3.gas_before);
+        b_puts(f, "->");
+        b_put_u64(f, g_f3.gas_after);
+        b_puts(f, " drop=");
+        b_put_u64(f, g_f3.dropped_frames);
+        b_puts(f, " bln1=");
+        b_put_u64(f, g_bln_log.count);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_fmt_f4(b_fmt_t *f, bool as_json, int32_t rc) {
+    if (as_json) {
+        b_puts(f, "{\"demo\":\"f4\",\"prov\":\"LOCAL_OFFLINE\",\"rc\":");
+        b_put_i64(f, rc);
+        b_puts(f, ",\"mask\":");
+        b_put_u64(f, g_f4.dbs1.ac_pass_mask);
+        b_puts(f, ",\"boe_bytes\":");
+        b_put_u64(f, g_f4.boe_bytes);
+        b_puts(f, ",\"tamper_rejected\":");
+        b_put_u64(f, g_f4.tamper_rejected);
+        b_puts(f, ",\"isolated\":");
+        b_put_u64(f, g_f4.child_isolated);
+        b_puts(f, "}\n");
+    } else {
+        b_puts(f, "F4 TELEPORT ");
+        b_puts(f, (rc == 0) ? "PASS" : "FAIL");
+        b_puts(f, " prov=LOCAL_OFFLINE boe_bytes=");
+        b_put_u64(f, g_f4.boe_bytes);
+        b_puts(f, " tamper_rej=");
+        b_put_u64(f, g_f4.tamper_rejected);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_fmt_f5(b_fmt_t *f, bool as_json, int32_t rc) {
+    if (as_json) {
+        b_puts(f, "{\"demo\":\"f5\",\"prov\":\"LOCAL_OFFLINE\",\"rc\":");
+        b_put_i64(f, rc);
+        b_puts(f, ",\"mask\":");
+        b_put_u64(f, g_f5.dbs1.ac_pass_mask);
+        b_puts(f, ",\"steps\":");
+        b_put_u64(f, g_f5.steps_run);
+        b_puts(f, ",\"mass_drift\":");
+        b_put_i64(f, g_f5.mass_drift);
+        b_puts(f, ",\"dt_ms\":");
+        b_put_u64(f, g_f5.repaired_dt_ms);
+        b_puts(f, ",\"repair_tok\":");
+        b_put_u64(f, g_f5.repair_est_tokens);
+        b_puts(f, "}\n");
+    } else {
+        b_puts(f, "F5 FIELDLAB ");
+        b_puts(f, (rc == 0) ? "PASS" : "FAIL");
+        b_puts(f, " prov=LOCAL_OFFLINE steps=");
+        b_put_u64(f, g_f5.steps_run);
+        b_puts(f, " mass_drift=");
+        b_put_i64(f, g_f5.mass_drift);
+        b_puts(f, " dt_ms=");
+        b_put_u64(f, g_f5.repaired_dt_ms);
+        b_putc(f, (uint8_t)'\n');
+    }
+}
+
+static void b_run_f3_with_lineage(void) {
+    int32_t rc = oe_flagship_run_f3(&g_ws, 64u, true, &g_f3);
+    if (rc == OE_ORACLE_OK) {
+        (void)oe_bln1_append(&g_bln_log, g_f3.lineage.epoch_next,
+                             g_f3.gas_before, g_f3.gas_after,
+                             OE_PROV_LOCAL_OFFLINE, OE_BLN_ACT_QSP_SWAP,
+                             BSV_OK, OE_BLN_F_ZERO_DROP,
+                             (uint32_t)b_status()->logical_tick,
+                             g_f3.lineage.parent_root,
+                             g_f3.lineage.child_root,
+                             g_f3.lineage.unit_digest,
+                             g_f3.digest_after, NULL);
+    }
+}
+
+static void b_init_p3_subsystems(void) {
+    const oe_boot_report_t *rep = b_report();
+    (void)oe_gdg_init(&g_gdg, rep->pcr_chain, rep->fork_epoch + 1u);
+    (void)oe_gdg_bind_oracle(&g_gdg, oe_local_oracle_get());
+    (void)oe_bln1_log_init(&g_bln_log);
+    (void)oe_bln1_append(&g_bln_log, rep->fork_epoch, 0u, 0u,
+                         OE_PROV_LOCAL_OFFLINE, OE_BLN_ACT_BOOT_OK,
+                         BSV_OK, 0u, 0u,
+                         rep->h_core, rep->pcr_chain,
+                         rep->h_rom, rep->ns_root, NULL);
+
+    oe_memset(&g_or_ctx, 0, sizeof(g_or_ctx));
+    oe_memcpy(g_or_ctx.ctx_hash, rep->pcr_chain, 32u);
+    g_or_ctx.epoch = rep->fork_epoch + 1u;
+    g_or_ctx.escrow_rem = (rep->escrow_quota > UINT32_MAX)
+                          ? UINT32_MAX : (uint32_t)rep->escrow_quota;
+    g_or_ctx.depth_rem = OE_GDG_DMAX_SYNTH;
+    oe_memset(&g_or_dec, 0, sizeof(g_or_dec));
+    g_or_ir_len = 0u;
+    g_or_ir_tok = 0u;
+    g_or_last_rc = 0;
+
+    g_flab_ready = (oe_fieldlab_init(&g_ws.flab_main, OE_FLAB_DT_SAFE_MS,
+                                     OE_FLAB_CULVERT_NARROW) == OE_ORACLE_OK &&
+                    oe_fieldlab_step(&g_ws.flab_main) == OE_ORACLE_OK) ? 1u : 0u;
+    g_cons_len = 0u;
+    b_fmt_t cf;
+    b_cons_begin_append(&cf);
+    b_fmt_boot_summary(&cf, false);
+    g_cons_len = cf.len;
+    b_oracle_refresh_buf();
+}
+
+/* ── /ctl/cmd Command Executor (Uses Real BCL-1, BKC, GDG-1 & LocalOracle) ── */
+static void b_exec_cmd(const char *raw, uint32_t raw_len) {
+    /* Trim leading/trailing ASCII whitespace and CR/LF */
+    uint32_t start = 0u, end = raw_len;
+    while (start < end && (raw[start] == ' ' || raw[start] == '\t' ||
+                           raw[start] == '\r' || raw[start] == '\n')) {
+        start++;
+    }
+    while (end > start && (raw[end - 1u] == ' ' || raw[end - 1u] == '\t' ||
+                           raw[end - 1u] == '\r' || raw[end - 1u] == '\n')) {
+        end--;
+    }
+
+    b_fmt_t cf;
+    b_cons_begin_append(&cf);
+    if (start == end) {
+        return;
+    }
+
+    const char *line = raw + start;
+    uint32_t len = end - start;
+    bool as_json = false;
+    if (b_starts_lit(line, len, "json:")) {
+        as_json = true;
+        line += 5u;
+        len -= 5u;
+        while (len != 0u && (*line == ' ' || *line == '\t')) {
+            line++;
+            len--;
+        }
+    }
+
+    int32_t prc = oe_bcl_parse(line, len, &g_bast);
+    if (prc != (int32_t)OE_BCL_OK) {
+        b_puts(&cf, "bcl_err=");
+        b_puts(&cf, oe_bcl_err_name(g_bast.hdr.err_code));
+        b_puts(&cf, " off=");
+        b_put_u64(&cf, g_bast.hdr.err_off);
+        b_putc(&cf, (uint8_t)'\n');
+        g_cons_len = cf.len;
+        return;
+    }
+    if (g_bast.hdr.fmt_mode == OE_BCL_FMT_JSON) {
+        as_json = true;
+    }
+    if (g_bast.hdr.root_idx >= g_bast.hdr.node_count) {
+        return;
+    }
+
+    const oe_bcl_node_t *root = &g_bast.nodes[g_bast.hdr.root_idx];
+    uint16_t a0 = root->lhs;
+    uint16_t ac = root->rhs;
+
+    if (root->alias == OE_BCL_A_HELP) {
+        b_puts(&cf, oe_bcl_help_text());
+        b_putc(&cf, (uint8_t)'\n');
+    } else if (root->alias == OE_BCL_A_STATUS || root->verb == OE_BCL_V_BOOT) {
+        bool want_json = as_json || (ac >= 1u && b_arg_eq(&g_bast, a0, "json"));
+        b_fmt_boot_summary(&cf, want_json);
+    } else if (root->alias == OE_BCL_A_DEMO ||
+               (root->verb == OE_BCL_V_RUN && ac >= 1u && b_arg_eq(&g_bast, a0, "demo"))) {
+        uint16_t tidx = (root->alias == OE_BCL_A_DEMO) ? a0 : (uint16_t)(a0 + 1u);
+        uint16_t rem = (tidx <= (uint16_t)(a0 + ac)) ? (uint16_t)(a0 + ac - tidx) : 0u;
+        if (rem == 0u || b_arg_eq(&g_bast, tidx, "all")) {
+            int32_t r1 = oe_flagship_run_f1(&g_ws, (uint8_t)OE_FAULT_CAP_ESCALATE, &g_f1);
+            int32_t r2 = oe_flagship_run_f2(&g_ws, 10u, &g_f2);
+            b_run_f3_with_lineage();
+            int32_t r3 = (g_f3.dbs1.ac_pass_mask == 0x1Fu) ? 0 : -1;
+            int32_t r4 = oe_flagship_run_f4(&g_ws, true, &g_f4);
+            int32_t r5 = oe_flagship_run_f5(&g_ws, OE_FLAB_DEFAULT_STEPS, &g_f5);
+            g_flab_ready = 1u;
+            g_or_dec = g_f1.decision;
+            g_or_ir_len = g_f1.patch_bytes;
+            g_or_ir_tok = g_f1.patch_est_tokens;
+            g_or_last_rc = (r1 | r2 | r3 | r4 | r5);
+            b_fmt_f1(&cf, as_json, r1);
+            b_fmt_f2(&cf, as_json, r2);
+            b_fmt_f3(&cf, as_json, r3);
+            b_fmt_f4(&cf, as_json, r4);
+            b_fmt_f5(&cf, as_json, r5);
+            b_oracle_refresh_buf();
+        } else if (b_arg_eq(&g_bast, tidx, "f1")) {
+            uint32_t fk = OE_FAULT_CAP_ESCALATE;
+            if (rem >= 2u) {
+                (void)b_arg_u32(&g_bast, (uint16_t)(tidx + 1u), &fk);
+            }
+            int32_t r1 = oe_flagship_run_f1(&g_ws, (uint8_t)fk, &g_f1);
+            g_or_dec = g_f1.decision;
+            g_or_ir_len = g_f1.patch_bytes;
+            g_or_ir_tok = g_f1.patch_est_tokens;
+            g_or_last_rc = r1;
+            b_fmt_f1(&cf, as_json, r1);
+            b_oracle_refresh_buf();
+        } else if (b_arg_eq(&g_bast, tidx, "f2")) {
+            int32_t r2 = oe_flagship_run_f2(&g_ws, 10u, &g_f2);
+            g_or_last_rc = r2;
+            b_fmt_f2(&cf, as_json, r2);
+            b_oracle_refresh_buf();
+        } else if (b_arg_eq(&g_bast, tidx, "f3")) {
+            b_run_f3_with_lineage();
+            int32_t r3 = (g_f3.dbs1.ac_pass_mask == 0x1Fu) ? 0 : -1;
+            g_or_last_rc = r3;
+            b_fmt_f3(&cf, as_json, r3);
+            b_oracle_refresh_buf();
+        } else if (b_arg_eq(&g_bast, tidx, "f4")) {
+            int32_t r4 = oe_flagship_run_f4(&g_ws, true, &g_f4);
+            g_or_last_rc = r4;
+            b_fmt_f4(&cf, as_json, r4);
+            b_oracle_refresh_buf();
+        } else if (b_arg_eq(&g_bast, tidx, "f5")) {
+            int32_t r5 = oe_flagship_run_f5(&g_ws, OE_FLAB_DEFAULT_STEPS, &g_f5);
+            g_flab_ready = (r5 == OE_ORACLE_OK) ? 1u : g_flab_ready;
+            g_or_ir_tok = g_f5.repair_est_tokens;
+            g_or_last_rc = r5;
+            b_fmt_f5(&cf, as_json, r5);
+            b_oracle_refresh_buf();
+        } else {
+            b_puts(&cf, "demo: unknown target (use f1|f2|f3|f4|f5|all)\n");
+        }
+    } else if (root->alias == OE_BCL_A_FIELD) {
+        if (ac >= 1u && (b_arg_eq(&g_bast, a0, "reset") || b_arg_eq(&g_bast, a0, "init"))) {
+            g_flab_ready = (oe_fieldlab_init(&g_ws.flab_main, OE_FLAB_DT_SAFE_MS,
+                                             OE_FLAB_CULVERT_NARROW) == OE_ORACLE_OK) ? 1u : 0u;
+            b_puts(&cf, "field init ok\n");
+        } else {
+            uint32_t steps = 1u;
+            if (ac >= 2u && b_arg_eq(&g_bast, a0, "step")) {
+                (void)b_arg_u32(&g_bast, (uint16_t)(a0 + 1u), &steps);
+            } else if (ac >= 1u && !b_arg_eq(&g_bast, a0, "step")) {
+                (void)b_arg_u32(&g_bast, a0, &steps);
+            }
+            if (steps == 0u) {
+                steps = 1u;
+            }
+            if (steps > B_FIELD_MAX_STEPS) {
+                steps = B_FIELD_MAX_STEPS;
+            }
+            if (g_flab_ready == 0u) {
+                g_flab_ready = (oe_fieldlab_init(&g_ws.flab_main, OE_FLAB_DT_SAFE_MS,
+                                                 OE_FLAB_CULVERT_NARROW) == OE_ORACLE_OK) ? 1u : 0u;
+            }
+            uint32_t ran = 0u;
+            for (uint32_t i = 0u; i < steps; i++) {
+                if (oe_fieldlab_step(&g_ws.flab_main) != OE_ORACLE_OK) {
+                    break;
+                }
+                ran++;
+            }
+            b_puts(&cf, "field step ran=");
+            b_put_u64(&cf, ran);
+            b_puts(&cf, " total=");
+            b_put_u64(&cf, g_ws.flab_main.step_count);
+            b_puts(&cf, " drift=");
+            b_put_i64(&cf, g_ws.flab_main.mass_drift);
+            b_putc(&cf, (uint8_t)'\n');
+        }
+    } else if (root->verb == OE_BCL_V_WITNESS) {
+        const oe_boot_report_t *rep = b_report();
+        if (rep->witness_count != 0u) {
+            bsw1_core_t w;
+            oe_memcpy(&w, rep->bsw1_first, sizeof(w));
+            uint32_t wn = bsw1_format_dsl(&w, g_wit_dsl, (uint32_t)sizeof(g_wit_dsl));
+            b_putn(&cf, g_wit_dsl, wn);
+            b_putc(&cf, (uint8_t)'\n');
+        } else {
+            b_puts(&cf, "witness: none\n");
+        }
+    } else if (root->verb == OE_BCL_V_SYNTH) {
+        int32_t drc = oe_gdg_oracle_decide(&g_gdg, &g_or_ctx, OE_DEC_CHOICE,
+                                           "fix|skip", 8u, &g_or_dec);
+        uint32_t ir_cap = (uint32_t)sizeof(g_ir_out);
+        int32_t irc = oe_gdg_oracle_emit_ir(&g_gdg, &g_or_ctx, OE_EMIT_PATCH_D,
+                                            &g_f1.witness, g_ir_out, &ir_cap);
+        if (irc == OE_GDG_OK) {
+            g_or_ir_len = ir_cap;
+            g_or_ir_tok = oe_oracle_estimate_tokens(g_ir_out, ir_cap);
+        }
+        g_or_last_rc = (drc != OE_GDG_OK) ? drc : irc;
+        b_oracle_refresh_buf();
+        b_putn(&cf, (const char *)g_oracle_buf, g_oracle_len);
+    } else if (root->verb == OE_BCL_V_PROVE) {
+        static const char k_bkir_min[] =
+            "@1 d1l\n"
+            "C u0 A1 g64 m4096\n"
+            "N ring(3,10000B,1024B->50000B@1000us)\n"
+            "K w0 ^net:tx+rx,^clu:u0\n"
+            "P D<=200ms B<=16KB\n";
+        uint32_t blen = 0u;
+        oe_memset(&g_bkc_err, 0, sizeof(g_bkc_err));
+        oe_memset(&g_bkc_wit, 0, sizeof(g_bkc_wit));
+        oe_bkc_init(&g_bkc);
+        int32_t crc = oe_bkc_compile((const uint8_t *)k_bkir_min,
+                                     (uint32_t)(sizeof(k_bkir_min) - 1u),
+                                     g_bkc_out, (uint32_t)sizeof(g_bkc_out),
+                                     &blen, &g_bkc_err, &g_bkc_wit);
+        b_puts(&cf, "prove rc=");
+        b_put_i64(&cf, crc);
+        b_puts(&cf, " brom=");
+        b_put_u64(&cf, blen);
+        b_puts(&cf, " bsv=");
+        b_put_u64(&cf, g_bkc_err.bsv_code);
+        b_putc(&cf, (uint8_t)'\n');
+    } else if (root->verb == OE_BCL_V_NS || root->alias == OE_BCL_A_LS) {
+        b_puts(&cf, "/ctl/cmd /ctl/cons /ctl/status /clu/regs /net/calc /proof/witness /proof/lineage /mem/fb /synth/oracle\n");
+    } else {
+        b_puts(&cf, "ok bcl=");
+        b_putn(&cf, line, (len < 64u) ? len : 64u);
+        b_putc( &cf, (uint8_t)'\n');
+    }
+
+    g_cons_len = cf.len;
+}
+
+/* ── Lightweight 9PX Capability Hook (S-0030 Fixed) & 9 Virtual Providers ─── */
 static bool b_ns_cap_check(void *cap_ctx, uint64_t cap_id, uint64_t epoch,
                            uint64_t req_rights, const char *path,
                            uint32_t path_len, uint64_t *out_eff_rights) {
@@ -301,14 +943,22 @@ static bool b_ns_cap_check(void *cap_ctx, uint64_t cap_id, uint64_t epoch,
         (slot->flags & OE_CAP_F_REVOKED) != 0u) {
         return false;
     }
-    if (epoch != 0u && slot->epoch != epoch) {
+    /* Slot must sit inside live cap-table epoch window and not post-date ns epoch. */
+    if (slot->epoch < caps->min_live_epoch || slot->epoch > caps->auth_epoch) {
+        return false;
+    }
+    if (epoch != 0u && slot->epoch > epoch) {
+        return false;
+    }
+    if (slot->ext_idx < OE_CAP_TABLE_SLOTS &&
+        caps->ext[slot->ext_idx].rev_epoch_min < caps->rev_epoch) {
         return false;
     }
     uint64_t low_req = req_rights & 0x3Fu;
     if ((slot->rights & low_req) != low_req) {
         return false;
     }
-    *out_eff_rights = (slot->rights & low_req) | (req_rights & ~0x3Fu);
+    *out_eff_rights = slot->rights;
     return true;
 }
 
@@ -335,12 +985,10 @@ static int32_t b_read_status(void *u, const char *p, uint32_t pl, uint64_t off,
     return b_prov_slice_read(b_status(), (uint32_t)sizeof(b_abi_status_t),
                              off, ob, cnt, onr);
 }
-
 static int32_t b_stat_status(void *u, const char *p, uint32_t pl,
                              uint64_t *os, uint16_t *of) {
     (void)u; (void)p; (void)pl;
-    *os = (uint64_t)sizeof(b_abi_status_t);
-    *of = OE_NS_NODE_F_READONLY;
+    *os = (uint64_t)sizeof(b_abi_status_t); *of = OE_NS_NODE_F_READONLY;
     return OE_NS_OK;
 }
 
@@ -349,17 +997,14 @@ static int32_t b_read_net_calc(void *u, const char *p, uint32_t pl, uint64_t off
     oe_bnc_metrics_t m;
     (void)u; (void)p; (void)pl;
     if (oe_bnc_calc_snap(&g_net_shaper, &m) != OE_NET_OK) {
-        *onr = 0u;
-        return OE_NS_E_BAD_ARG;
+        *onr = 0u; return OE_NS_E_BAD_ARG;
     }
     return b_prov_slice_read(&m, (uint32_t)sizeof(m), off, ob, cnt, onr);
 }
-
 static int32_t b_stat_net_calc(void *u, const char *p, uint32_t pl,
                                uint64_t *os, uint16_t *of) {
     (void)u; (void)p; (void)pl;
-    *os = (uint64_t)sizeof(oe_bnc_metrics_t);
-    *of = OE_NS_NODE_F_READONLY;
+    *os = (uint64_t)sizeof(oe_bnc_metrics_t); *of = OE_NS_NODE_F_READONLY;
     return OE_NS_OK;
 }
 
@@ -367,15 +1012,13 @@ static int32_t b_read_witness(void *u, const char *p, uint32_t pl, uint64_t off,
                               uint8_t *ob, uint32_t cnt, uint32_t *onr) {
     const oe_boot_report_t *rep = b_report();
     (void)u; (void)p; (void)pl;
-    uint32_t sz = (rep->witness_count != 0u) ? 48u : 0u;
-    return b_prov_slice_read(rep->bsw1_first, sz, off, ob, cnt, onr);
+    return b_prov_slice_read(rep->bsw1_first, (rep->witness_count != 0u) ? 48u : 0u,
+                             off, ob, cnt, onr);
 }
-
 static int32_t b_stat_witness(void *u, const char *p, uint32_t pl,
                               uint64_t *os, uint16_t *of) {
     (void)u; (void)p; (void)pl;
-    *os = (b_report()->witness_count != 0u) ? 48u : 0u;
-    *of = OE_NS_NODE_F_READONLY;
+    *os = (b_report()->witness_count != 0u) ? 48u : 0u; *of = OE_NS_NODE_F_READONLY;
     return OE_NS_OK;
 }
 
@@ -385,30 +1028,147 @@ static int32_t b_read_clu_regs(void *u, const char *p, uint32_t pl, uint64_t off
     return b_prov_slice_read(&g_clu_ctx, (uint32_t)sizeof(g_clu_ctx),
                              off, ob, cnt, onr);
 }
-
 static int32_t b_stat_clu_regs(void *u, const char *p, uint32_t pl,
                                uint64_t *os, uint16_t *of) {
     (void)u; (void)p; (void)pl;
-    *os = (uint64_t)sizeof(g_clu_ctx);
+    *os = (uint64_t)sizeof(g_clu_ctx); *of = OE_NS_NODE_F_READONLY;
+    return OE_NS_OK;
+}
+
+static int32_t b_write_cmd(void *u, const char *p, uint32_t pl, uint64_t off,
+                           const uint8_t *ib, uint32_t cnt, uint32_t *onw) {
+    (void)u; (void)p; (void)pl; (void)off;
+    if (onw == NULL) {
+        return OE_NS_E_BAD_ARG;
+    }
+    if (cnt == 0u || ib == NULL) {
+        *onw = 0u;
+        return OE_NS_OK;
+    }
+    uint32_t n = (cnt < B_CMD_MAX_BYTES) ? cnt : B_CMD_MAX_BYTES;
+    oe_memcpy(g_cmd_buf, ib, n);
+    b_exec_cmd(g_cmd_buf, n);
+    *onw = n;
+    return OE_NS_OK;
+}
+static int32_t b_stat_cmd(void *u, const char *p, uint32_t pl,
+                          uint64_t *os, uint16_t *of) {
+    (void)u; (void)p; (void)pl;
+    *os = 0u; *of = 0u;
+    return OE_NS_OK;
+}
+
+static int32_t b_read_cons(void *u, const char *p, uint32_t pl, uint64_t off,
+                           uint8_t *ob, uint32_t cnt, uint32_t *onr) {
+    (void)u; (void)p; (void)pl;
+    return b_prov_slice_read(g_cons_buf, g_cons_len, off, ob, cnt, onr);
+}
+static int32_t b_stat_cons(void *u, const char *p, uint32_t pl,
+                           uint64_t *os, uint16_t *of) {
+    (void)u; (void)p; (void)pl;
+    *os = (uint64_t)g_cons_len; *of = OE_NS_NODE_F_READONLY;
+    return OE_NS_OK;
+}
+
+static int32_t b_read_lineage(void *u, const char *p, uint32_t pl, uint64_t off,
+                              uint8_t *ob, uint32_t cnt, uint32_t *onr) {
+    uint32_t sz = 64u + ((uint32_t)g_bln_log.count * (uint32_t)sizeof(oe_bln1_rec_t));
+    (void)u; (void)p; (void)pl;
+    return b_prov_slice_read(&g_bln_log, sz, off, ob, cnt, onr);
+}
+static int32_t b_stat_lineage(void *u, const char *p, uint32_t pl,
+                              uint64_t *os, uint16_t *of) {
+    (void)u; (void)p; (void)pl;
+    *os = 64u + ((uint64_t)g_bln_log.count * (uint64_t)sizeof(oe_bln1_rec_t));
     *of = OE_NS_NODE_F_READONLY;
     return OE_NS_OK;
 }
 
+static int32_t b_read_fb(void *u, const char *p, uint32_t pl, uint64_t off,
+                         uint8_t *ob, uint32_t cnt, uint32_t *onr) {
+    (void)u; (void)p; (void)pl;
+    if (g_flab_ready == 0u) {
+        *onr = 0u;
+        return OE_NS_OK;
+    }
+    return b_prov_slice_read(g_ws.flab_main.fb, OE_FLAB_CELLS, off, ob, cnt, onr);
+}
+static int32_t b_stat_fb(void *u, const char *p, uint32_t pl,
+                         uint64_t *os, uint16_t *of) {
+    (void)u; (void)p; (void)pl;
+    *os = (g_flab_ready != 0u) ? (uint64_t)OE_FLAB_CELLS : 0u;
+    *of = OE_NS_NODE_F_READONLY;
+    return OE_NS_OK;
+}
+
+static int32_t b_read_oracle(void *u, const char *p, uint32_t pl, uint64_t off,
+                             uint8_t *ob, uint32_t cnt, uint32_t *onr) {
+    (void)u; (void)p; (void)pl;
+    b_oracle_refresh_buf();
+    return b_prov_slice_read(g_oracle_buf, g_oracle_len, off, ob, cnt, onr);
+}
+static int32_t b_write_oracle(void *u, const char *p, uint32_t pl, uint64_t off,
+                              const uint8_t *ib, uint32_t cnt, uint32_t *onw) {
+    (void)u; (void)p; (void)pl; (void)off;
+    if (onw == NULL) {
+        return OE_NS_E_BAD_ARG;
+    }
+    if (cnt >= 2u && ib != NULL && ib[0] == 'I' && ib[1] == ':') {
+        uint32_t ir_cap = (uint32_t)sizeof(g_ir_out);
+        g_or_last_rc = oe_gdg_oracle_emit_ir(&g_gdg, &g_or_ctx, OE_EMIT_PATCH_D,
+                                             &g_f1.witness, g_ir_out, &ir_cap);
+        if (g_or_last_rc == OE_GDG_OK) {
+            g_or_ir_len = ir_cap;
+            g_or_ir_tok = oe_oracle_estimate_tokens(g_ir_out, ir_cap);
+        }
+    } else {
+        g_or_last_rc = oe_gdg_oracle_decide(&g_gdg, &g_or_ctx, OE_DEC_CHOICE,
+                                            (ib != NULL && cnt >= 2u) ? (const char *)ib : "ok\0no\0",
+                                            (ib != NULL && cnt >= 2u) ? cnt : 6u,
+                                            &g_or_dec);
+    }
+    b_oracle_refresh_buf();
+    *onw = cnt;
+    return OE_NS_OK;
+}
+static int32_t b_stat_oracle(void *u, const char *p, uint32_t pl,
+                             uint64_t *os, uint16_t *of) {
+    (void)u; (void)p; (void)pl;
+    b_oracle_refresh_buf();
+    *os = (uint64_t)g_oracle_len; *of = 0u;
+    return OE_NS_OK;
+}
+
 static void b_mount_core_providers(void) {
+    const uint64_t ro_r = OE_NS_R_READ | OE_NS_R_WALK | OE_NS_R_STAT;
+    const uint64_t rw_r = ro_r | OE_NS_R_WRITE;
     oe_ns_provider_t p;
     oe_memset(&p, 0, sizeof(p));
-    p.read = b_read_status; p.stat = b_stat_status;
-    (void)oe_ns_register_provider(&g_ns, "/ctl/status", g_root_cap_id,
+    p.read = b_read_status;  p.stat = b_stat_status;
+    (void)oe_ns_register_provider(&g_ns, "/ctl/status", ro_r,
                                   OE_NS_NODE_F_READONLY, &p);
     p.read = b_read_net_calc; p.stat = b_stat_net_calc;
-    (void)oe_ns_register_provider(&g_ns, "/net/calc", g_root_cap_id,
+    (void)oe_ns_register_provider(&g_ns, "/net/calc", ro_r,
                                   OE_NS_NODE_F_READONLY, &p);
     p.read = b_read_witness; p.stat = b_stat_witness;
-    (void)oe_ns_register_provider(&g_ns, "/proof/witness", g_root_cap_id,
+    (void)oe_ns_register_provider(&g_ns, "/proof/witness", ro_r,
                                   OE_NS_NODE_F_READONLY, &p);
     p.read = b_read_clu_regs; p.stat = b_stat_clu_regs;
-    (void)oe_ns_register_provider(&g_ns, "/clu/regs", g_root_cap_id,
+    (void)oe_ns_register_provider(&g_ns, "/clu/regs", ro_r,
                                   OE_NS_NODE_F_READONLY, &p);
+    p.read = NULL; p.write = b_write_cmd; p.stat = b_stat_cmd;
+    (void)oe_ns_register_provider(&g_ns, "/ctl/cmd", rw_r, 0u, &p);
+    p.read = b_read_cons; p.write = NULL; p.stat = b_stat_cons;
+    (void)oe_ns_register_provider(&g_ns, "/ctl/cons", ro_r,
+                                  OE_NS_NODE_F_READONLY, &p);
+    p.read = b_read_lineage; p.write = NULL; p.stat = b_stat_lineage;
+    (void)oe_ns_register_provider(&g_ns, "/proof/lineage", ro_r,
+                                  OE_NS_NODE_F_READONLY, &p);
+    p.read = b_read_fb; p.write = NULL; p.stat = b_stat_fb;
+    (void)oe_ns_register_provider(&g_ns, "/mem/fb", ro_r,
+                                  OE_NS_NODE_F_READONLY, &p);
+    p.read = b_read_oracle; p.write = b_write_oracle; p.stat = b_stat_oracle;
+    (void)oe_ns_register_provider(&g_ns, "/synth/oracle", rw_r, 0u, &p);
 }
 
 /* ── Unified B-Ring SQE Dispatcher (Wires All 10 "b".* Host Imports) ──────── */
@@ -709,7 +1469,7 @@ int32_t oe_boot(uint32_t rom_off, uint32_t rom_len,
         }
     }
 
-    /* Initialize CapSlot64, /key vault, CLU-128, 9PX (10+1 - /bios), BNC */
+    /* Initialize CapSlot64, /key vault, CLU-128, 9PX (10+1 - /bios), BNC, P3 */
     (void)oe_cap_table_init(&g_caps, g_tmp_rep.root_id, seed32,
                             g_tmp_rep.escrow_quota, g_tmp_rep.boot_mode);
     g_root_cap_id = 0u;
@@ -742,6 +1502,8 @@ int32_t oe_boot(uint32_t rom_off, uint32_t rom_len,
     (void)oe_bnc_shaper_init(&g_net_shaper, &alpha, &beta, 262144ULL,
                              OE_BNC_FLOW_F_POLICED);
     oe_nat64_table_init(&g_nat64);
+
+    b_init_p3_subsystems();
 
     b_ring_init(host_caps);
     int64_t clk = oe_host_clock(B_CLK_MONO_NS);
@@ -779,7 +1541,7 @@ int32_t oe_step(uint32_t budget_steps) {
                                     now_ns);
     st->bnc_packets_stepped += pumped;
 
-    /* Advance slab 9PX queue deterministically (echo responses on ring) */
+    /* Advance slab 9PX queue deterministically */
     uint32_t steps_done = 0u;
     while (steps_done < budget_steps && oe_ninepx_count(g_slab.bytes) != 0u) {
         ninepx_frame64_t req, resp;
@@ -792,7 +1554,6 @@ int32_t oe_step(uint32_t budget_steps) {
         steps_done++;
     }
 
-    /* Advance deterministic CLU-128 logical quantum */
     if (steps_done < budget_steps) {
         uint32_t clu_rem = budget_steps - steps_done;
         st->clu_steps_total += clu_rem;
@@ -937,7 +1698,6 @@ int32_t oe_ring_poll(uint32_t ring_id, uint32_t out_off, uint32_t out_cap) {
 static int32_t b_stage_snapshot_export(void) {
     const oe_boot_report_t *rep = b_report();
 
-    /* 9PNS compact root metadata (64 B) */
     uint8_t ns_snap[B_NS_SNAP_BYTES];
     oe_memset(ns_snap, 0, sizeof(ns_snap));
     oe_memcpy(ns_snap, rep->ns_root, 32u);
@@ -946,7 +1706,6 @@ static int32_t b_stage_snapshot_export(void) {
     oe_store_le64(ns_snap + 40u, g_ns.epoch);
     oe_store_le64(ns_snap + 48u, g_root_cap_id);
 
-    /* APAG: oe_boot_report_t + oe_machine_t + Page 1 (OeEv64) + Page 2 (9PX) */
     oe_memcpy(g_apag_stage, rep, sizeof(*rep));
     oe_memcpy(g_apag_stage + sizeof(*rep), g_slab.bytes, sizeof(oe_machine_t));
     oe_memcpy(g_apag_stage + B_APAG_META_BYTES,
@@ -954,7 +1713,6 @@ static int32_t b_stage_snapshot_export(void) {
     oe_memcpy(g_apag_stage + B_APAG_META_BYTES + OE_SLAB_PAGE_BYTES,
               g_slab.bytes + OE_SLAB_OFF_PX_SLOTS, OE_SLAB_PAGE_BYTES);
 
-    /* EXHD (128 B) */
     boe1_exhd_t exhd;
     oe_memset(&exhd, 0, sizeof(exhd));
     exhd.exhd_magic = OE_MAGIC_EXHD;
@@ -969,7 +1727,6 @@ static int32_t b_stage_snapshot_export(void) {
     oe_memcpy(exhd.genesis_id, rep->h_core, 32u);
     oe_memcpy(exhd.parent_root, rep->pcr_chain, 32u);
 
-    /* NETS (shaper + metrics) */
     uint8_t net_snap[B_NET_SNAP_BYTES];
     oe_bnc_metrics_t metrics;
     oe_memset(&metrics, 0, sizeof(metrics));
@@ -977,7 +1734,6 @@ static int32_t b_stage_snapshot_export(void) {
     oe_memcpy(net_snap, &g_net_shaper, sizeof(g_net_shaper));
     oe_memcpy(net_snap + sizeof(g_net_shaper), &metrics, sizeof(metrics));
 
-    /* Ascending 4CC order: 9PNS, APAG, CAPS, [CERT], EXHD, NETS, REGS */
     boe1_sec_in_t secs[7];
     uint16_t nsec = 0u;
     oe_memset(secs, 0, sizeof(secs));
@@ -1099,7 +1855,6 @@ int32_t oe_snap_import(uint32_t chunk_off, uint32_t chunk_len, uint32_t flags) {
         return (int32_t)g_snap_imp_len;
     }
 
-    /* Stage 1: Verify BOE1 structure, CRC32C, BLAKE3-256 roots, BFTR, ESIG */
     int32_t vrc = boe1_verify(g_snap_imp_buf, g_snap_imp_len, &g_snap_parsed);
     if (vrc != OE_BIOS_OK) {
         g_snap_imp_len = 0u;
@@ -1108,7 +1863,6 @@ int32_t oe_snap_import(uint32_t chunk_off, uint32_t chunk_len, uint32_t flags) {
         return vrc;
     }
 
-    /* Stage 2: Extract & validate mandatory 9PNS, EXHD, APAG, CERT, CAPS, REGS, NETS */
     const uint8_t *ns_p = NULL, *ex_p = NULL, *ap_p = NULL, *ct_p = NULL;
     const uint8_t *ca_p = NULL, *rg_p = NULL, *nt_p = NULL;
     uint32_t ns_l = 0u, ex_l = 0u, ap_l = 0u, ct_l = 0u;
@@ -1145,7 +1899,6 @@ int32_t oe_snap_import(uint32_t chunk_off, uint32_t chunk_len, uint32_t flags) {
         return B_EPROTO;
     }
 
-    /* Anti-rollback check against currently booted fork_epoch */
     uint64_t snap_fork_ep = oe_load_le64(ex_p + 0x18u);
     if (g_booted != 0u && snap_fork_ep < b_report()->fork_epoch) {
         g_snap_imp_len = 0u;
@@ -1154,7 +1907,6 @@ int32_t oe_snap_import(uint32_t chunk_off, uint32_t chunk_len, uint32_t flags) {
         return OE_BIOS_E_ROLLBACK;
     }
 
-    /* Stage 3: Verify BSC1 proof certificate via bsv_cert_check BEFORE commit */
     uint32_t wit_cnt = 0u;
     oe_memset(g_tmp_wits, 0, sizeof(g_tmp_wits));
     int32_t brc = bsv_cert_check(g_tmp_rep.h_core, 32u, ct_p, ct_l,
@@ -1175,7 +1927,6 @@ int32_t oe_snap_import(uint32_t chunk_off, uint32_t chunk_len, uint32_t flags) {
         return B_EPROOF;
     }
 
-    /* Stage 4: Atomic commit (unless DRYRUN) */
     if ((flags & B_SNAP_IMP_DRYRUN) == 0u) {
         oe_memcpy(b_report(), &g_tmp_rep, sizeof(g_tmp_rep));
         oe_memcpy(g_slab.bytes, ap_p + sizeof(g_tmp_rep), sizeof(oe_machine_t));
